@@ -2050,6 +2050,14 @@ function renderNvp(){
   const r=NVP||{}, b=$('#nvp-body');
   if(r.enabled===false){ b.innerHTML=`<div class="sub">${esc(r.reason)}</div>`; return; }
   if(r.error){ b.innerHTML=`<div class="note warn" style="margin:0">${esc(r.error)}</div>`; return; }
+  if(r.nverr){
+    const mm=/mismatch/i.test(r.nverr), usr=(r.usr||[]).join(', ');
+    b.innerHTML=`<div class="note warn" style="margin:0"><b>nvidia-smi ne radi na Jellyfin računalu:</b> ${esc(r.nverr)}`+
+      (r.kmod||usr?`<br>Kernel modul (Proxmox host): <b>${esc(r.kmod||'?')}</b> · korisnički dio drivera na Jellyfin računalu: <b>${esc(usr||'?')}</b>`:'')+
+      (mm?'<br>Verzije se ne podudaraju. Najčešće se to dogodi nakon nadogradnje drivera na Proxmox hostu: korisnički dio drivera u Jellyfin LXC-u mora biti iste verzije (ponovno instaliraj isti NVIDIA .run s <code>--no-kernel-module</code> u kontejneru), ili host nije restartan nakon nadogradnje.':'')+
+      '</div>';
+    return;
+  }
   if(r.none){ b.innerHTML='<div class="sub">Na Jellyfin računalu nije pronađen NVIDIA driver (nvidia-smi). Patch se primjenjuje na računalu na kojem je driver instaliran.</div>'; return; }
   const st=r.state||{}, busy=!!r.busy;
   let pill;

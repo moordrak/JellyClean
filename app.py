@@ -1461,10 +1461,17 @@ op_enckill() {
 NVP_SHA="__NVPSHA__"
 NVP_BAK=/opt/nvidia/libnvidia-encode-backup
 nv_lib() {
-  NVVER=""; NVOBJ=""; NVLIB=""
+  NVVER=""; NVOBJ=""; NVLIB=""; NVERR=""
   command -v nvidia-smi >/dev/null 2>&1 || return 1
-  NVVER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' \r')
-  [ -n "$NVVER" ] || return 1
+  # nvidia-smi grešku (npr. "Failed to initialize NVML: Driver/library version mismatch")
+  # ispisuje na stdout, pa se prihvaća samo ispis koji izgleda kao broj verzije
+  o=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' \r')
+  case "$o" in [0-9]*.*[0-9]) case "$o" in *[!0-9.]*) ;; *) NVVER=$o ;; esac ;; esac
+  if [ -z "$NVVER" ]; then
+    NVERR=$(nvidia-smi -L 2>&1 | grep -v '^[[:space:]]*$' | head -1 | cut -c1-200)
+    [ -n "$NVERR" ] || NVERR="nvidia-smi nije vratio verziju drivera"
+    return 1
+  fi
   maj=${NVVER%%.*}
   NVOBJ=libnvidia-encode.so
   case "$maj" in ''|*[!0-9]*) ;; *) [ "$maj" -ge 415 ] && [ "$maj" -le 435 ] && NVOBJ=libnvcuvid.so ;; esac
@@ -1482,7 +1489,15 @@ jf_running() {
 }
 op_nvstatus() {
   jf_find_ctl; echo "CTL ${JCTL:-none} ${JNAME:--}"
-  if ! nv_lib; then echo "NVNONE"; return; fi
+  if ! nv_lib; then
+    if [ -n "$NVERR" ]; then
+      echo "NVERR $NVERR"
+      # verzija kernel modula (Proxmox host) i korisničkog dijela drivera (ovo računalo)
+      echo "NVKMOD $(sed -n 's/.*Kernel Module[^0-9]*\([0-9][0-9.]*\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -1)"
+      echo "NVUSR $(ls /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.* /usr/lib64/libnvidia-ml.so.* /usr/lib/libnvidia-ml.so.* 2>/dev/null | sed -n 's/.*libnvidia-ml\.so\.\([0-9][0-9.]*[0-9]\)$/\1/p' | sort -u | tr '\n' ' ')"
+    else echo "NVNONE"; fi
+    return
+  fi
   echo "NVGPU $(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)"
   echo "NVDRV $NVVER"
   echo "NVLIB ${NVLIB:--}"
@@ -1509,7 +1524,11 @@ op_nvpatch() {
   h=$(sha256sum "$NVTMP/patch.sh" | cut -d' ' -f1)
   ok=0; for x in $NVP_SHA; do [ "$h" = "$x" ] && ok=1; done
   if [ "$ok" != 1 ]; then echo "ERR skripta za patch nije odobrena verzija (sha256 $h) - nadogradi pomoćni program"; nvp_cleanup; return; fi
-  if ! nv_lib; then echo "ERR nvidia-smi ne radi na $(hostname) - NVIDIA driver nije instaliran na ovom računalu"; nvp_cleanup; return; fi
+  if ! nv_lib; then
+    if [ -n "$NVERR" ]; then echo "ERR nvidia-smi ne radi na $(hostname): $NVERR"
+    else echo "ERR nvidia-smi ne radi na $(hostname) - NVIDIA driver nije instaliran na ovom računalu"; fi
+    nvp_cleanup; return
+  fi
   jf_find_ctl
   st=0
   if [ -n "$JCTL" ] && jf_running; then
@@ -3149,6 +3168,12 @@ class NvPatch:
             k, _, v = line.partition(" ")
             if k == "NVNONE":
                 r["none"] = True
+            elif k == "NVERR":
+                r["nverr"] = v.strip()
+            elif k == "NVKMOD":
+                r["kmod"] = v.strip() or None
+            elif k == "NVUSR":
+                r["usr"] = v.split()
             elif k == "NVGPU":
                 r["gpu"] = v.strip()
             elif k == "NVDRV":
@@ -3165,7 +3190,7 @@ class NvPatch:
                 r["bash"] = v.strip() == "1"
             elif k == "CTL":
                 r["ctl"] = v.strip()
-        if r.get("none"):
+        if r.get("none") or r.get("nverr"):
             return r
         sup, serr = self.supported()
         r["supported"] = None if sup is None else (r["driver"] in sup)
