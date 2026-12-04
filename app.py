@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.7.1"
+APP_VERSION = "2.7.2"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -1168,7 +1168,7 @@ import subprocess
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 
-HELPER_VERSION = 12
+HELPER_VERSION = 13
 
 # NVENC patch: keylase/nvidia-patch, zakucana provjerena verzija. Skripta se ne sprema u ovaj
 # repozitorij (nema licence za redistribuciju) - preuzima se s GitHuba i provjerava sha256 ovdje
@@ -1553,9 +1553,26 @@ op_gpumon() {
   secs=${1:-300}
   case "$secs" in ''|*[!0-9]*) echo "ERR neispravno trajanje"; return ;; esac
   [ "$secs" -ge 5 ] && [ "$secs" -le 1800 ] || { echo "ERR trajanje 5-1800 s"; return; }
-  if command -v nvidia-smi >/dev/null 2>&1; then NS="nvidia-smi"; PSX=""
-  else jf_find_ctl; jf_exec_prefix; NS="$EX nvidia-smi"; PSX="$EX"; fi
-  $NS -L >/dev/null 2>&1 || { echo "ERR nvidia-smi nije dostupan na Jellyfin računalu"; return; }
+  # Isti uvjet kao test enkodiranja: nvidia-smi mora stvarno raditi (ne samo postojati u PATH-u).
+  # Redom: na računalu, pa u Jellyfin okruženju (docker exec); dva pokušaja zbog
+  # sporog/prolaznog pokretanja NVML-a kad je kartica u mirovanju.
+  jf_find_ctl; jf_exec_prefix
+  NS=""; PSX=""; nverr=""
+  for try in 1 2; do
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      if o=$(nvidia-smi -L 2>&1); then NS="nvidia-smi"; PSX=""; break; fi
+      nverr="$(hostname): $o"
+    fi
+    if [ -n "$EX" ]; then
+      if o=$($EX nvidia-smi -L 2>&1); then NS="$EX nvidia-smi"; PSX="$EX"; break; fi
+      nverr="${JNAME:-jellyfin}: $o"
+    fi
+    [ -n "$nverr" ] || nverr="$(hostname): nvidia-smi nije pronađen (ni u PATH-u ni u Jellyfin kontejneru)"
+    [ "$try" = 1 ] && sleep 2
+  done
+  if [ -z "$NS" ]; then
+    echo "ERR nvidia-smi nije dostupan na Jellyfin računalu - $(printf '%s' "$nverr" | tr '\n' ' ' | cut -c1-300)"; return
+  fi
   echo "NAME $($NS --query-gpu=name,driver_version --format=csv,noheader 2>/dev/null | head -1)"
   pm=1
   end=$(( $(date +%s) + secs ))
