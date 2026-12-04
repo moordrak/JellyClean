@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.7.3"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -1492,7 +1492,7 @@ op_nvstatus() {
   if ! nv_lib; then
     if [ -n "$NVERR" ]; then
       echo "NVERR $NVERR"
-      # verzija kernel modula (Proxmox host) i korisničkog dijela drivera (ovo računalo)
+      # verzija učitanog kernel modula (VM/računalo ili Proxmox host kod LXC-a) i korisničkog dijela drivera
       echo "NVKMOD $(sed -n 's/.*Kernel Module[^0-9]*\([0-9][0-9.]*\).*/\1/p' /proc/driver/nvidia/version 2>/dev/null | head -1)"
       echo "NVUSR $(ls /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.* /usr/lib64/libnvidia-ml.so.* /usr/lib/libnvidia-ml.so.* 2>/dev/null | sed -n 's/.*libnvidia-ml\.so\.\([0-9][0-9.]*[0-9]\)$/\1/p' | sort -u | tr '\n' ' ')"
     else echo "NVNONE"; fi
