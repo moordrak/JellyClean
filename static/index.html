@@ -2147,8 +2147,8 @@ function renderNvp(){
   if(r.nverr){
     const mm=/mismatch/i.test(r.nverr), usr=(r.usr||[]).join(', ');
     b.innerHTML=`<div class="note warn" style="margin:0"><b>nvidia-smi ne radi na Jellyfin računalu:</b> ${esc(r.nverr)}`+
-      (r.kmod||usr?`<br>Kernel modul (Proxmox host): <b>${esc(r.kmod||'?')}</b> · korisnički dio drivera na Jellyfin računalu: <b>${esc(usr||'?')}</b>`:'')+
-      (mm?'<br>Verzije se ne podudaraju. Najčešće se to dogodi nakon nadogradnje drivera na Proxmox hostu: korisnički dio drivera u Jellyfin LXC-u mora biti iste verzije (ponovno instaliraj isti NVIDIA .run s <code>--no-kernel-module</code> u kontejneru), ili host nije restartan nakon nadogradnje.':'')+
+      (r.kmod||usr?`<br>Učitani kernel modul: <b>${esc(r.kmod||'?')}</b> · korisnički dio drivera na Jellyfin računalu: <b>${esc(usr||'?')}</b>`:'')+
+      (mm?'<br>Verzije se ne podudaraju, pa novi procesi (i Jellyfinovo NVENC transkodiranje) ne mogu koristiti karticu.<br><b>VM ili zasebno računalo</b> (kartica proslijeđena, driver u njemu): driver je nadograđen, a stari kernel modul je još učitan. Restartaj to računalo. Prije toga provjeri da je novi modul izgrađen: <code>modinfo -F version nvidia</code> mora pokazati novu verziju.<br><b>LXC</b> (kernel modul je na Proxmox hostu): korisnički dio drivera u kontejneru mora biti iste verzije kao na hostu. Ponovno instaliraj isti NVIDIA .run s <code>--no-kernel-module</code> u kontejneru, ili restartaj host ako je driver na hostu tek nadograđen.':'')+
       '</div>';
     return;
   }
