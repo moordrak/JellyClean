@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.9.0"
+APP_VERSION = "2.9.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -873,6 +873,8 @@ class Jellyfin:
         self.server = None
         self.plugin_libs = []
         self.plugin_skipped = 0
+        self.progress = None   # napredak sinkronizacije za sučelje (faza, korisnik, stavke)
+        self.last_duration = None
 
     def enabled(self):
         return bool(CFG["jf_url"] and CFG["jf_key"])
@@ -956,6 +958,8 @@ class Jellyfin:
             if self.running:
                 return
             self.running = True
+        t0 = time.monotonic()
+        self.progress = {"phase": "info", "started": now_iso()}
         try:
             info = None
             try:
@@ -978,6 +982,8 @@ class Jellyfin:
             fields = "Path,MediaSources,DateCreated,ProductionYear"
             for idx, u in enumerate(users):
                 start = 0
+                self.progress = dict(self.progress, phase="users", user=idx + 1, users=len(users),
+                                     user_name=u.get("Name"), done=0, total=None, unique=len(items))
                 while True:
                     res = self.req("GET", f"/Users/{u['Id']}/Items", {
                         "Recursive": "true", "IncludeItemTypes": "Movie,Episode,Series",
@@ -1020,15 +1026,21 @@ class Jellyfin:
                         if lp and (rec["last_played"] is None or lp > rec["last_played"]):
                             rec["last_played"] = lp
                     start += len(batch)
+                    self.progress = dict(self.progress, done=start, total=res.get("TotalRecordCount"),
+                                         unique=len(items))
                     if not batch or start >= res.get("TotalRecordCount", 0):
                         break
             # Stvarna veličina s diska ako je putanja dostupna
-            for rec in items.values():
+            self.progress = dict(self.progress, phase="disk", done=0, total=len(items), unique=len(items))
+            for n, rec in enumerate(items.values()):
+                if n % 200 == 0:
+                    self.progress = dict(self.progress, done=n)
                 p = rec["path"]
                 rec["on_disk"] = bool(p) and os.path.exists(p)
                 if rec["on_disk"]:
                     rec["size"] = file_size(p)
             # Agregat po serijama
+            self.progress = dict(self.progress, phase="series", done=len(items))
             series = {}
             for rec in items.values():
                 if rec["type"] != "Episode":
@@ -1073,7 +1085,9 @@ class Jellyfin:
                 self.users = [u["Name"] for u in users]
                 self.synced = now_iso()
                 self.error = None
-            log(f"Jellyfin sinkroniziran: {len(items)} stavki, {len(series)} serija, {len(users)} korisnika")
+                self.last_duration = round(time.monotonic() - t0, 1)
+            log(f"Jellyfin sinkroniziran: {len(items)} stavki, {len(series)} serija, {len(users)} korisnika "
+                f"({self.last_duration:.0f} s)")
         except urllib.error.HTTPError as e:
             self.error = f"HTTP {e.code}: {e.reason}"
             log("Jellyfin greška:", self.error)
@@ -1082,6 +1096,7 @@ class Jellyfin:
             log("Jellyfin greška:", e)
         finally:
             self.running = False
+            self.progress = None
 
     def delete_targets(self, ids, scope):
         """Iz ID-eva napravi popis putanja za brisanje.
@@ -5906,7 +5921,8 @@ def overview():
                            "size": sum(sum(f["size"] for f in d["files"][1:]) for d in SCAN.duplicates)},
             "jellyfin": {"enabled": JF.enabled(), "synced": JF.synced, "error": JF.error,
                          "running": JF.running, "server": JF.server, "users": JF.users,
-                         "items": len(JF.items), "series": len(JF.series)},
+                         "items": len(JF.items), "series": len(JF.series),
+                         "progress": JF.progress, "last_duration": JF.last_duration},
             "jfconfig": {"enabled": JFC.enabled(), "host": CFG["ssh_host"], "path": CFG["jf_config"]},
             "config": {"allow_delete": CFG["allow_delete"], "trash": CFG["trash"],
                        "trash_days": CFG["trash_days"], "scan_hours": CFG["scan_hours"]},
@@ -6343,6 +6359,10 @@ class Handler(BaseHTTPRequestHandler):
                                             "duplicates": SCAN.duplicates[:1000]})
             if u.path == "/api/trash":
                 return self._send(200, {"batches": trash_list(), "trash_days": CFG["trash_days"]})
+            if u.path == "/api/jellyfin/status":
+                return self._send(200, {"enabled": JF.enabled(), "running": JF.running, "progress": JF.progress,
+                                        "synced": JF.synced, "error": JF.error, "items": len(JF.items),
+                                        "series": len(JF.series), "last_duration": JF.last_duration})
             if u.path == "/api/jellyfin/hidden":
                 return self._send(200, {"items": jf_hidden_list()})
             if u.path == "/api/jellyfin":

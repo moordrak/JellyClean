@@ -405,6 +405,7 @@ a.btn{text-decoration:none;display:inline-block}
 <!-- JELLYFIN -->
 <section class="tab" id="tab-jellyfin">
   <div class="tab-head"><h2>Jellyfin</h2><p>Tko je što pogledao, čišćenje odgledanog i datoteke koje Jellyfin ne poznaje</p></div>
+  <div id="jf-status"></div>
   <div id="jf-notes"></div>
   <div class="toolbar">
     <select id="jf-kind"><option value="movies">Filmovi</option><option value="series">Serije</option><option value="hidden">Uklonjeno iz Jellyfina</option><option value="orphans">Na disku, a nije u Jellyfinu</option><option value="tasks">Jellyfin održavanje</option></select>
@@ -885,7 +886,7 @@ function renderOverview(){
   q.push(card('Smeće', fmt(OV.junk.size), `${OV.junk.count} datoteka (sample, .part, .exe…)`, 'junk'));
   q.push(card('Duplikati', fmt(OV.duplicates.size), `${OV.duplicates.count} grupa – moguća ušteda`, 'junk'));
   q.push(card('Prazne mape', OV.empty_dirs, 'mapa bez datoteka', 'junk'));
-  if(OV.jellyfin.enabled) q.push(card('Jellyfin', OV.jellyfin.items.toLocaleString('hr-HR')+' stavki', OV.jellyfin.synced?`${OV.jellyfin.series} serija · korisnici: ${esc(OV.jellyfin.users.join(', '))}`:(OV.jellyfin.running?'sinkroniziram…':'nije sinkronizirano'), 'jellyfin'));
+  if(OV.jellyfin.enabled) q.push(card('Jellyfin', OV.jellyfin.items.toLocaleString('hr-HR')+' stavki', OV.jellyfin.running?'sinkronizacija: '+jfProgText(OV.jellyfin.progress):OV.jellyfin.synced?`${OV.jellyfin.series} serija · korisnici: ${esc(OV.jellyfin.users.join(', '))}`:'nije sinkronizirano', 'jellyfin'));
   if(OV.jfconfig && OV.jfconfig.enabled) q.push(card('Jellyfin config', esc(OV.jfconfig.host), 'cache, slike, logovi, metadata', 'jfconfig'));
   $('#ov-quick').innerHTML = q.join('');
   const jfd = OV.roots.filter(r=>r.kind==='jellyfin');
@@ -940,17 +941,56 @@ bindAll('#f-all','#f-table');
 let jfSort = {key:'size', dir:-1};
 $('#jf-kind').onchange = ()=>{ clearSel(); renderJf(); };
 ['#jf-filter','#jf-days','#jf-q'].forEach(s=>$(s).oninput=()=>renderJf());
-$('#jf-sync').onclick = async ()=>{ try{ await api('/api/jellyfin/sync',{}); toast('Sinkronizacija pokrenuta'); setTimeout(async function w(){ await loadOverview(); if(OV.jellyfin.running) setTimeout(w,2000); else loadJf(); },1500);}catch(e){ toast(e.message,true) } };
+$('#jf-sync').onclick = async ()=>{ try{ await api('/api/jellyfin/sync',{}); toast('Sinkronizacija pokrenuta'); JF_WAS_RUNNING=true; setTimeout(jfStatus,700); }catch(e){ toast(e.message,true) } };
 async function loadJf(){
   if(OV && !OV.jellyfin.enabled){ $('#jf-notes').innerHTML='<div class="note warn">Jellyfin nije podešen. Postavi JELLYFIN_URL i JELLYFIN_API_KEY (Jellyfin → Nadzorna ploča → API ključevi).</div>'; $('#jf-table thead').innerHTML=''; $('#jf-table tbody').innerHTML=''; return; }
   try{ JFD = await api('/api/jellyfin'); }catch(e){ return toast(e.message,true); }
   const n=[];
   if(JFD.error) n.push(`<div class="note warn">Jellyfin: ${esc(JFD.error)}</div>`);
-  if(JFD.running) n.push('<div class="note">Sinkronizacija u tijeku…</div>');
   if(JFD.plugin_skipped>0) n.push(`<div class="note">Preskočeno ${JFD.plugin_skipped.toLocaleString('hr-HR')} stavki iz plugin biblioteka (${(JFD.plugin_libs||[]).map(p=>'„'+esc(p.name)+'” · '+esc(p.plugin)).join(', ')}). To su kopije, odnosno symlinkovi postojećih filmova i serija, pa se ne prikazuju dvaput i ne prijavljuju kao greške.</div>`);
   if(JFD.missing_count>0) n.push(`<div class="note warn">${JFD.missing_count} Jellyfin stavki ne postoji na putanji koju ovaj servis vidi (npr. <code>${esc(JFD.missing_on_disk[0].path)}</code>). Ako Jellyfin i JellyClean montiraju medije na različite putanje, postavi <b>PATH_MAP</b>. Detalje i ispravak nađi u kartici <a href="#" data-tabgo="paths" style="color:var(--accent)">Provjera putanja</a>.</div>`);
   $('#jf-notes').innerHTML=n.join('');
   renderJf();
+  jfStatus();
+}
+// ---- status sinkronizacije s Jellyfinom (osvježava se sam dok traje) ----
+let JFST_T=null, JF_WAS_RUNNING=false;
+function jfElapsed(iso){ if(!iso) return ''; const s=Math.max(0,Math.round((Date.now()-new Date(iso).getTime())/1000)); return s<60?`${s} s`:`${Math.floor(s/60)} min ${s%60} s`; }
+function jfProgFrac(p){
+  if(!p) return 0;
+  if(p.phase==='users' && p.users) return 0.9*((p.user-1) + (p.total? Math.min(1,p.done/p.total) : 0))/p.users;
+  if(p.phase==='disk') return 0.9 + 0.08*(p.total? p.done/p.total : 0);
+  if(p.phase==='series') return 0.98;
+  return 0.01;
+}
+function jfProgText(p){
+  if(!p) return 'sinkroniziram…';
+  const n=x=>Number(x||0).toLocaleString('hr-HR');
+  if(p.phase==='users') return `korisnik ${p.user}/${p.users} (${esc(p.user_name||'')}): ${p.total?n(p.done)+' / '+n(p.total)+' stavki':'dohvaćam prvu stranicu…'} · ukupno ${n(p.unique)} različitih`;
+  if(p.phase==='disk') return `provjera datoteka na disku: ${n(p.done)} / ${n(p.total)}`;
+  if(p.phase==='series') return 'slaganje serija i sezona…';
+  return 'povezivanje s Jellyfinom, popis korisnika i biblioteka…';
+}
+function renderJfStatus(st){
+  const box=$('#jf-status'); if(!box) return;
+  $('#jf-sync').disabled = !!st.running;
+  if(!st.enabled){ box.innerHTML=''; return; }
+  if(st.running){
+    const p=st.progress, f=jfProgFrac(p);
+    box.innerHTML = `<div class="note"><b>Sinkronizacija s Jellyfinom u tijeku</b> · ${jfProgText(p)} · traje ${jfElapsed(p&&p.started)}${st.last_duration?` (prošli put ${Math.round(st.last_duration)} s)`:''}
+      <div class="bar"><i style="width:${(f*100).toFixed(1)}%"></i></div>
+      <div class="sub">JellyClean za svakog korisnika dohvaća sve filmove i epizode s podacima o gledanju, zatim provjerava datoteke na disku. Popis ispod osvježit će se sam kad završi.</div></div>`;
+  } else {
+    box.innerHTML = st.synced ? `<div class="sub" style="margin-bottom:10px">Zadnja sinkronizacija: ${new Date(st.synced).toLocaleString('hr-HR')}${st.last_duration?` · trajala ${Math.round(st.last_duration)} s`:''} · ${Number(st.items).toLocaleString('hr-HR')} stavki, ${st.series} serija</div>` : '';
+  }
+}
+async function jfStatus(){
+  clearTimeout(JFST_T);
+  if(current!=='jellyfin') return;
+  let st; try{ st=await api('/api/jellyfin/status'); }catch(e){ return; }
+  renderJfStatus(st);
+  if(st.running){ JF_WAS_RUNNING=true; JFST_T=setTimeout(jfStatus,2000); }
+  else if(JF_WAS_RUNNING){ JF_WAS_RUNNING=false; toast('Sinkronizacija s Jellyfinom završena'); loadOverview(); loadJf(); }
 }
 function jfFilter(r){
   const f=$('#jf-filter').value, days=Number($('#jf-days').value||0), q=$('#jf-q').value.toLowerCase(), nu=JFD.users.length;
