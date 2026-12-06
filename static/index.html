@@ -91,6 +91,7 @@ dialog::backdrop{background:rgba(0,0,0,.6)}
 dialog h3{margin-top:0}
 .dlg-list{max-height:45vh;overflow:auto;border:1px solid var(--line);border-radius:8px;margin:10px 0}
 .dlg-list td{font-size:12px}
+.rm-opts{display:flex;flex-direction:column;gap:6px;margin:4px 0 12px}.rm-opts label{display:flex;gap:8px;align-items:center;cursor:pointer}
 .row{display:flex;gap:10px;align-items:center;justify-content:flex-end;margin-top:12px}
 .muted{color:var(--muted)}
 .cat{display:flex;justify-content:space-between;font-size:13px;margin:3px 0}
@@ -406,7 +407,7 @@ a.btn{text-decoration:none;display:inline-block}
   <div class="tab-head"><h2>Jellyfin</h2><p>Tko je što pogledao, čišćenje odgledanog i datoteke koje Jellyfin ne poznaje</p></div>
   <div id="jf-notes"></div>
   <div class="toolbar">
-    <select id="jf-kind"><option value="movies">Filmovi</option><option value="series">Serije</option><option value="orphans">Na disku, a nije u Jellyfinu</option><option value="tasks">Jellyfin održavanje</option></select>
+    <select id="jf-kind"><option value="movies">Filmovi</option><option value="series">Serije</option><option value="hidden">Uklonjeno iz Jellyfina</option><option value="orphans">Na disku, a nije u Jellyfinu</option><option value="tasks">Jellyfin održavanje</option></select>
     <span id="jf-filters" style="display:contents">
       <select id="jf-filter">
         <option value="all">Sve</option>
@@ -763,7 +764,9 @@ function updateSel(){
   const n=SEL.size; $('#selbar').classList.toggle('show', n>0);
   $('#sel-count').textContent = n + (n===1?' stavka':' stavki');
   $('#sel-size').textContent = '· ' + fmt([...SEL.values()].reduce((a,b)=>a+(b||0),0));
-  $('#perm-wrap').style.display = OV && OV.config.trash ? '' : 'none';
+  const jfRm = SEL_MODE==='jf';
+  $('#perm-wrap').style.display = OV && OV.config.trash && !jfRm ? '' : 'none';
+  $('#sel-del').textContent = jfRm ? 'Ukloni iz Jellyfina…' : 'Obriši odabrano';
 }
 function clearSel(){ SEL.clear(); $$('input.sel').forEach(c=>c.checked=false); $$('thead input[type=checkbox]').forEach(c=>c.checked=false); updateSel(); }
 document.addEventListener('change', e=>{
@@ -780,7 +783,7 @@ function bindAll(id, tableId){ $(id).onchange = e => { $$(tableId+' input.sel').
 $('#sel-clear').onclick = clearSel;
 $('#sel-del').onclick = () => {
   const perm = $('#sel-perm').checked;
-  if(SEL_MODE==='jf') confirmDelete({ids:[...SEL.keys()], scope:SEL_SCOPE}, perm, true);
+  if(SEL_MODE==='jf') removeDialog({ids:[...SEL.keys()], scope:SEL_SCOPE});
   else confirmDelete({paths:[...SEL.keys()]}, perm, false);
 };
 
@@ -797,15 +800,19 @@ async function confirmDelete(payload, permanent, isJf){
   h += `<div class="note warn">Ako su filmovi/serije praćeni (monitored) u Radarru/Sonarru, oni bi ih mogli ponovno preuzeti. Prvo ih tamo isključi iz praćenja.</div>`;
   h += '<div class="dlg-list"><table>' + ok.map(r=>`<tr><td class="path">${esc(r.path)}</td><td class="num">${fmt(r.size)}</td></tr>`).join('') +
        bad.map(r=>`<tr><td class="path">${esc(r.path)}</td><td style="color:var(--bad)">${esc(r.error)}</td></tr>`).join('') + '</table></div>';
+  if(!toTrash) h += `<div class="note warn" style="margin-top:8px">Trajno brisanje se ne može poništiti. Za potvrdu upiši <b>OBRIŠI</b>: <input id="dlg-confirm" autocomplete="off" style="width:110px;margin-left:6px"></div>`;
+  $('#dlg-title').textContent = 'Potvrda brisanja';
   $('#dlg-body').innerHTML = h;
-  $('#dlg-ok').disabled = ok.length===0;
+  const cf=$('#dlg-confirm'), okSync=()=>{ $('#dlg-ok').disabled = ok.length===0 || (cf && cf.value.trim()!=='OBRIŠI'); };
+  if(cf) cf.oninput=okSync; okSync();
+  $('#dlg-ok').className='btn danger';
   $('#dlg-ok').textContent = toTrash ? 'Premjesti u kantu' : 'Obriši trajno';
   const dlg=$('#dlg'); dlg.showModal();
   $('#dlg-cancel').onclick = ()=>dlg.close();
   $('#dlg-ok').onclick = async ()=>{
     $('#dlg-ok').disabled=true;
     try{
-      const res = await api(url, {...payload, permanent});
+      const res = await api(url, {...payload, permanent, confirm: cf ? cf.value.trim() : undefined});
       const okn = res.results.filter(r=>r.ok);
       const errs = res.results.filter(r=>!r.ok);
       toast(`${okn.length} stavki ${res.trash?'premješteno u kantu':'obrisano'} (${fmt(okn.reduce((a,r)=>a+r.size,0))})` + (errs.length?`, ${errs.length} grešaka`:''), errs.length>0);
@@ -965,6 +972,7 @@ function renderJf(){
   $('#jf-filters').style.display = (kind==='movies'||kind==='series')?'contents':'none';
   const head=$('#jf-table thead'), body=$('#jf-table tbody');
   if(kind==='tasks') return renderTasks();
+  if(kind==='hidden') return renderHidden();
   if(kind==='orphans'){
     $('#jf-sum').textContent = `${JFD.orphans.length} video datoteka · ${fmt(JFD.orphans_size)}`;
     head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th><th>Putanja</th><th class="num">Veličina</th><th class="num">Izmijenjeno</th></tr>';
@@ -993,12 +1001,98 @@ function renderJf(){
       <td class="num">${fmt(s.size)}</td><td class="num">${s.watched_all_size?fmt(s.watched_all_size):'–'}</td>
       <td>${s.watched_all>=s.episodes?`<span class="pill ok">sve odgledano</span>`:`<span class="pill">${s.watched_all}/${s.episodes}</span>`}</td>
       <td class="num">${lastPlayed(s)}</td>
-      <td>${s.watched_all>0 && s.watched_all<s.episodes?`<button class="btn" data-sw="${esc(s.id)}" title="Obriši samo epizode koje su pogledali svi korisnici">Obriši odgledane</button>`:''}</td></tr>`;
+      <td>${s.watched_all>0 && s.watched_all<s.episodes?`<button class="btn" data-sw="${esc(s.id)}" title="Ukloni iz Jellyfina ili obriši samo epizode koje su pogledali svi korisnici">Ukloni odgledane…</button>`:''}</td></tr>`;
     }).join('') || '<tr><td colspan="7" class="empty">Nema serija po filtru</td></tr>';
-    $$('[data-sw]').forEach(b=>b.onclick=()=>confirmDelete({ids:[b.dataset.sw], scope:'series_watched'}, $('#sel-perm').checked, true));
+    $$('[data-sw]').forEach(b=>b.onclick=()=>removeDialog({ids:[b.dataset.sw], scope:'series_watched'}));
   }
   $$('#jf-table th[data-sort]').forEach(h=>h.onclick=()=>{ const k=h.dataset.sort; jfSort = {key:k, dir: jfSort.key===k ? -jfSort.dir : (k==='name'?1:-1)}; renderJf(); });
   bindAll('#jf-all','#jf-table');
+}
+// ---------------- uklanjanje iz Jellyfina ----------------
+// payload {ids, scope} za stavke iz Jellyfina; hid = ID s popisa uklonjenih (tada samo brisanje datoteka)
+async function removeDialog(payload, hid){
+  const trashOn = OV.config.trash, delOn = OV.config.allow_delete;
+  const opts = [];
+  if(!hid) opts.push(['hide', '<b>Samo ukloni iz Jellyfina</b> – datoteke ostaju na disku']);
+  if(trashOn) opts.push(['trash', (hid?'':'Ukloni i ')+'premjesti datoteke u kantu']);
+  opts.push(['perm', (hid?'':'Ukloni i ')+'<b style="color:var(--bad)">TRAJNO obriši</b> datoteke']);
+  $('#dlg-title').textContent = hid ? 'Brisanje datoteka' : 'Ukloni iz Jellyfina';
+  $('#dlg-body').innerHTML = `<div class="rm-opts">${opts.map(([v,l],i)=>`<label><input type="radio" name="rm" value="${v}" ${i===0?'checked':''} ${v!=='hide'&&!delOn?'disabled':''}> ${l}</label>`).join('')}</div>`
+    + (delOn?'':'<div class="note">Brisanje datoteka je isključeno (ALLOW_DELETE=false).</div>')
+    + '<div id="rm-plan"><div class="sub">Učitavam…</div></div>';
+  const dlg=$('#dlg'); if(!dlg.open) dlg.showModal();
+  $('#dlg-cancel').onclick = ()=>dlg.close();
+  const okBtn=$('#dlg-ok');
+  let mode=null, okCount=0;
+  const delUrl = hid ? '/api/jellyfin/hidden/delete' : '/api/jellyfin/delete';
+  const delBody = hid ? {id:hid} : payload;
+  const syncOk = ()=>{ const c=$('#rm-confirm'); okBtn.disabled = okCount===0 || (mode==='perm' && (!c || c.value.trim()!=='OBRIŠI')); };
+  async function plan(){
+    mode = $('input[name=rm]:checked').value; okBtn.disabled=true;
+    const box=$('#rm-plan'); box.innerHTML='<div class="sub">Učitavam…</div>';
+    let h='';
+    try{
+      if(mode==='hide'){
+        const p = await api('/api/jellyfin/hide', {...payload, dry_run:true});
+        const ok=p.results.filter(r=>r.ok), bad=p.results.filter(r=>!r.ok); okCount=ok.length;
+        h += `<p>Iz Jellyfina će se ukloniti <b>${ok.length}</b> stavki. Datoteke (${fmt(ok.reduce((a,r)=>a+(r.size||0),0))}) ostaju na disku.</p>`;
+        h += `<div class="note">JellyClean u mapu stavke stavlja datoteku <code>.ignore</code>, pa je Jellyfin pri sljedećem skeniranju biblioteke izbacuje iz baze. To vrijedi za sve Jellyfin servere koji vide te medije. Stavku vraćaš u <i>Biblioteke → Uklonjeno iz Jellyfina</i>. Oznake gledanja za tu stavku mogu se izgubiti.</div>`;
+        if(!p.patterns_ok && bad.length) h += `<div class="note warn">Filmovi koji dijele mapu s drugim filmovima i pojedine epizode skrivaju se pravilom u <code>.ignore</code>, a to podržava tek Jellyfin 10.11. Stariji: ${esc(p.old_servers.join(', '))}.</div>`;
+        h += '<div class="dlg-list"><table>' + ok.map(r=>`<tr><td>${esc(r.name)} ${r.year?`<span class="muted">(${r.year})</span>`:''}${r.changes.map(c=>`<div class="path muted">${esc(c.file)} ← ${esc(c.rule)}</div>`).join('')}</td><td class="num">${fmt(r.size)}</td></tr>`).join('')
+          + bad.map(r=>`<tr><td>${esc(r.name)}</td><td style="color:var(--bad)">${esc(r.error)}</td></tr>`).join('') + '</table></div>';
+        okBtn.textContent='Ukloni iz Jellyfina'; okBtn.className='btn primary';
+      } else {
+        const permanent = mode==='perm';
+        const p = await api(delUrl, {...delBody, permanent, dry_run:true});
+        const ok=p.results.filter(r=>r.ok), bad=p.results.filter(r=>!r.ok); okCount=ok.length;
+        const total=ok.reduce((a,r)=>a+r.size,0), hl=ok.reduce((a,r)=>a+(r.hardlinked||0),0);
+        h += `<p>Bit će ${permanent?'<b style="color:var(--bad)">TRAJNO obrisano</b>':'premješteno u kantu'}: <b>${ok.length}</b> stavki, <b>${fmt(total)}</b>.${hid?'':' Jellyfin ih nakon toga izbacuje iz biblioteke.'}</p>`;
+        if(!permanent) h += `<div class="note">Prostor se oslobađa tek kad se kanta isprazni (automatski nakon ${OV.config.trash_days} dana ili ručno).</div>`;
+        if(hl>0) h += `<div class="note warn"><b>${fmt(hl)}</b> od toga su hardlinkovi – isti podaci postoje i drugdje (najčešće qBittorrent mapa), pa se taj prostor neće osloboditi.</div>`;
+        h += `<div class="note warn">Ako su ti naslovi praćeni u Radarru/Sonarru, mogli bi se ponovno preuzeti. Prvo ih tamo isključi iz praćenja.</div>`;
+        h += '<div class="dlg-list"><table>' + ok.map(r=>`<tr><td class="path">${esc(r.path)}</td><td class="num">${fmt(r.size)}</td></tr>`).join('')
+          + bad.map(r=>`<tr><td class="path">${esc(r.path)}</td><td style="color:var(--bad)">${esc(r.error)}</td></tr>`).join('') + '</table></div>';
+        if(permanent) h += `<div class="note warn" style="margin-top:8px">Trajno brisanje se ne može poništiti. Za potvrdu upiši <b>OBRIŠI</b>: <input id="rm-confirm" autocomplete="off" style="width:110px;margin-left:6px"></div>`;
+        okBtn.textContent = permanent ? 'Obriši trajno' : 'Premjesti u kantu'; okBtn.className='btn danger';
+      }
+    }catch(e){ okCount=0; h=`<div class="note warn">${esc(e.message)}</div>`; }
+    box.innerHTML=h; const c=$('#rm-confirm'); if(c) c.oninput=syncOk; syncOk();
+  }
+  $$('input[name=rm]').forEach(r=>r.onchange=plan);
+  okBtn.onclick = async ()=>{
+    okBtn.disabled=true;
+    try{
+      if(mode==='hide'){
+        const r = await api('/api/jellyfin/hide', payload);
+        const n=r.results.filter(x=>x.ok).length, e=r.results.length-n;
+        toast(`${n} stavki uklonjeno iz Jellyfina, datoteke su ostale`+(e?`, ${e} grešaka`:''), e>0);
+      } else {
+        const permanent = mode==='perm';
+        const r = await api(delUrl, {...delBody, permanent, confirm: permanent ? ($('#rm-confirm').value.trim()) : undefined});
+        const okn=r.results.filter(x=>x.ok), errs=r.results.filter(x=>!x.ok);
+        toast(`${okn.length} stavki ${r.trash?'premješteno u kantu':'obrisano'} (${fmt(okn.reduce((a,x)=>a+x.size,0))})`+(errs.length?`, ${errs.length} grešaka`:''), errs.length>0);
+      }
+      dlg.close(); clearSel(); await loadOverview(); if(current==='jellyfin') loadJf(); else refreshCurrent();
+    }catch(e){ toast(e.message,true); syncOk(); }
+  };
+  plan();
+}
+async function renderHidden(){
+  const head=$('#jf-table thead'), body=$('#jf-table tbody');
+  head.innerHTML='<tr><th>Uklonjeno iz Jellyfina</th><th class="num">Veličina</th><th>Stanje</th><th class="num">Uklonjeno</th><th></th></tr>';
+  let d; try{ d=await api('/api/jellyfin/hidden'); }catch(e){ body.innerHTML=`<tr><td colspan="5" class="empty">${esc(e.message)}</td></tr>`; return; }
+  if($('#jf-kind').value!=='hidden') return;
+  $('#jf-sum').textContent = `${d.items.length} stavki · ${fmt(d.items.reduce((a,x)=>a+(x.disk_size||0),0))} na disku`;
+  const kinds={movie:'film',series:'serija',episodes:'epizode',episode:'epizoda'};
+  body.innerHTML = d.items.map(x=>`<tr><td>${esc(x.name)} ${x.year?`<span class="muted">(${x.year})</span>`:''} <span class="pill">${kinds[x.kind]||esc(x.kind)}</span>
+      <div class="path muted">${esc(x.paths.slice(0,3).join(' · '))}${x.paths.length>3?` … (+${x.paths.length-3})`:''}</div>${x.server_name?`<div class="sub">server: ${esc(x.server_name)}</div>`:''}</td>
+    <td class="num">${fmt(x.disk_size)}</td>
+    <td>${!x.on_disk?'<span class="pill bad">datoteke ne postoje</span>':x.still_in_jellyfin?'<span class="pill warn" title="Pričekaj da Jellyfin završi skeniranje biblioteke">Jellyfin ga još vidi</span>':x.still_in_jellyfin===false?'<span class="pill ok">uklonjeno, datoteke na disku</span>':'<span class="pill">čeka skeniranje</span>'}</td>
+    <td class="num muted">${fdate(x.at)}</td>
+    <td style="white-space:nowrap"><button class="btn" data-unhide="${esc(x.id)}">Vrati u Jellyfin</button> ${x.on_disk?`<button class="btn danger" data-hdel="${esc(x.id)}">Obriši datoteke…</button>`:''}</td></tr>`).join('')
+    || '<tr><td colspan="5" class="empty">Ništa nije uklonjeno iz Jellyfina</td></tr>';
+  $$('[data-unhide]').forEach(b=>b.onclick=async()=>{ b.disabled=true; try{ const r=await api('/api/jellyfin/unhide',{id:b.dataset.unhide}); toast(`„${r.name}” se vraća u Jellyfin (nakon skeniranja biblioteke)`); renderHidden(); }catch(e){ toast(e.message,true); b.disabled=false; } });
+  $$('[data-hdel]').forEach(b=>b.onclick=()=>removeDialog(null, b.dataset.hdel));
 }
 async function renderTasks(){
   $('#jf-sum').textContent='';
@@ -2053,8 +2147,8 @@ function renderNvp(){
   if(r.nverr){
     const mm=/mismatch/i.test(r.nverr), usr=(r.usr||[]).join(', ');
     b.innerHTML=`<div class="note warn" style="margin:0"><b>nvidia-smi ne radi na Jellyfin računalu:</b> ${esc(r.nverr)}`+
-      (r.kmod||usr?`<br>Kernel modul (Proxmox host): <b>${esc(r.kmod||'?')}</b> · korisnički dio drivera na Jellyfin računalu: <b>${esc(usr||'?')}</b>`:'')+
-      (mm?'<br>Verzije se ne podudaraju. Najčešće se to dogodi nakon nadogradnje drivera na Proxmox hostu: korisnički dio drivera u Jellyfin LXC-u mora biti iste verzije (ponovno instaliraj isti NVIDIA .run s <code>--no-kernel-module</code> u kontejneru), ili host nije restartan nakon nadogradnje.':'')+
+      (r.kmod||usr?`<br>Učitani kernel modul: <b>${esc(r.kmod||'?')}</b> · korisnički dio drivera na Jellyfin računalu: <b>${esc(usr||'?')}</b>`:'')+
+      (mm?'<br>Verzije se ne podudaraju, pa novi procesi (i Jellyfinovo NVENC transkodiranje) ne mogu koristiti karticu.<br><b>VM ili zasebno računalo</b> (kartica proslijeđena, driver u njemu): driver je nadograđen, a stari kernel modul je još učitan. Restartaj to računalo. Prije toga provjeri da je novi modul izgrađen: <code>modinfo -F version nvidia</code> mora pokazati novu verziju.<br><b>LXC</b> (kernel modul je na Proxmox hostu): korisnički dio drivera u kontejneru mora biti iste verzije kao na hostu. Ponovno instaliraj isti NVIDIA .run s <code>--no-kernel-module</code> u kontejneru, ili restartaj host ako je driver na hostu tek nadograđen.':'')+
       '</div>';
     return;
   }
