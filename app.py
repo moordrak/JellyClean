@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.7.2"
+APP_VERSION = "2.8.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -1168,7 +1168,7 @@ import subprocess
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 
-HELPER_VERSION = 13
+HELPER_VERSION = 14
 
 # NVENC patch: keylase/nvidia-patch, zakucana provjerena verzija. Skripta se ne sprema u ovaj
 # repozitorij (nema licence za redistribuciju) - preuzima se s GitHuba i provjerava sha256 ovdje
@@ -1178,6 +1178,12 @@ NVPATCH_SHA256 = ["317c1af2a403a641a05aceadfeac17c4a3b53e82cf0ddf33b2e9528437456
 NVPATCH_URLS = [f"https://raw.githubusercontent.com/keylase/nvidia-patch/{NVPATCH_COMMIT}/patch.sh",
                 f"https://github.com/keylase/nvidia-patch/raw/{NVPATCH_COMMIT}/patch.sh"]
 NVPATCH_VERIFY_N = 13
+# Za driver kojeg keylase još nema JellyClean izvede patch sam: u originalnoj biblioteci na Jellyfin
+# računalu traži isti uzorak kao keylase za 580.119+ … 620.70.06 (poziv provjere sesija, pa
+# "mov r14d,eax; test eax,eax") i mijenja ga u "sub eax,eax; mov r14d,eax". Primjenjuje se samo ako
+# je uzorak pronađen točno jednom. Redak se ubacuje u provjerenu keylase skriptu, a pomoćni program
+# prihvaća samo jedan takav strogo oblikovan redak uz nepromijenjen ostatak (sha256 kao gore).
+NVPATCH_DERIVED_MARK = " # jellyclean-derived"
 
 HELPER_BODY = r'''
 set -u
@@ -1521,7 +1527,17 @@ op_nvpatch() {
   NVTMP=$(mktemp -d "${TMPDIR:-/tmp}/jc-nvp.XXXXXX") || { echo "ERR mktemp nije uspio"; return; }
   chmod 700 "$NVTMP"
   if ! base64 -d > "$NVTMP/patch.sh" 2>/dev/null; then echo "ERR skripta nije ispravno prenesena"; nvp_cleanup; return; fi
-  h=$(sha256sum "$NVTMP/patch.sh" | cut -d' ' -f1)
+  # najviše jedan redak koji je dodao JellyClean (izveden patch), strogo zadanog oblika
+  nd=$(grep -c ' # jellyclean-derived$' "$NVTMP/patch.sh")
+  if [ "$nd" -gt 1 ]; then echo "ERR skripta za patch ima više izvedenih redaka"; nvp_cleanup; return; fi
+  if [ "$nd" = 1 ]; then
+    q="'"; hx='\\x[0-9a-f][0-9a-f]'
+    re="^    \\[\"[0-9]+(\\.[0-9]+)+\"\\]=${q}s/\\\\xe8${hx}${hx}\\\\xfe\\\\xff\\\\x41\\\\x89\\\\xc6\\\\x85\\\\xc0/\\\\xe8${hx}${hx}\\\\xfe\\\\xff\\\\x29\\\\xc0\\\\x41\\\\x89\\\\xc6/g${q} # jellyclean-derived$"
+    if ! grep ' # jellyclean-derived$' "$NVTMP/patch.sh" | grep -qE "$re"; then
+      echo "ERR izvedeni redak skripte za patch nije ispravnog oblika"; nvp_cleanup; return
+    fi
+  fi
+  h=$(grep -v ' # jellyclean-derived$' "$NVTMP/patch.sh" | sha256sum | cut -d' ' -f1)
   ok=0; for x in $NVP_SHA; do [ "$h" = "$x" ] && ok=1; done
   if [ "$ok" != 1 ]; then echo "ERR skripta za patch nije odobrena verzija (sha256 $h) - nadogradi pomoćni program"; nvp_cleanup; return; fi
   if ! nv_lib; then
@@ -1541,6 +1557,21 @@ op_nvpatch() {
   if [ "$st" = 1 ]; then
     if jf_ctl start; then echo "STARTED $JNAME"; else echo "WARN Jellyfin ($JNAME) se nije ponovno pokrenuo - pokreni ga ručno"; fi
   fi
+}
+op_nvscan() {
+  # traži uzorak za izvođenje patcha; čita sigurnosnu kopiju originala ako postoji
+  if ! nv_lib; then echo "ERR nvidia-smi ne radi na $(hostname)"; return; fi
+  echo "NVDRV $NVVER"
+  f="$NVP_BAK/$NVOBJ.$NVVER"; [ -f "$f" ] || f="$NVLIB"
+  if [ -z "$f" ] || [ ! -f "$f" ]; then echo "ERR biblioteka $NVOBJ.$NVVER nije pronađena"; return; fi
+  echo "NVFILE $f"
+  if ! echo x | LC_ALL=C grep -qaP 'x' 2>/dev/null; then echo "ERR grep na Jellyfin računalu ne podržava -P"; return; fi
+  LC_ALL=C grep -obaP '(?s)\xe8..\xfe\xff\x41\x89\xc6\x85\xc0' "$f" 2>/dev/null | cut -d: -f1 | head -20 |
+  while read -r off; do
+    case "$off" in ''|*[!0-9]*) continue ;; esac
+    echo "NVHIT $off $(od -An -tx1 -j "$off" -N10 "$f" | tr -d ' \n')"
+  done
+  echo "NVSCANDONE"
 }
 op_nvverify() {
   n=${1:-13}
@@ -1863,6 +1894,7 @@ main() {
     enckill) op_enckill ;;
     nvstatus) op_nvstatus ;;
     nvpatch) op_nvpatch "$@" ;;
+    nvscan) op_nvscan ;;
     nvverify) op_nvverify "$@" ;;
     gpumon) op_gpumon "$@" ;;
     paths) op_paths ;;
@@ -3084,6 +3116,7 @@ class NvPatch:
     def __init__(self):
         self.lock = threading.Lock()
         self.busy = None
+        self._derived = {}
         self.path = os.path.join(cur_server().data_dir, "nvpatch.json")
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -3145,6 +3178,46 @@ class NvPatch:
             return None, str(e)
         return set(re.findall(r'^\s*\["([0-9][0-9.]*)"\]=', txt, re.M)), None
 
+    # -- izvedeni patch (driver kojeg keylase još nema) --
+    def derive(self, driver, refresh=False):
+        """Na Jellyfin računalu potraži uzorak u originalnoj biblioteci. Vraća dict:
+        hits (broj pogodaka), expr (sed izraz ako je pogodak točno jedan) ili error."""
+        if not driver or not re.fullmatch(r"\d+(\.\d+)+", driver):
+            return {"error": "neispravna verzija drivera"}
+        if not refresh and driver in self._derived:
+            return self._derived[driver]
+        try:
+            out = JFC.run("nvscan", timeout=120)
+        except SSHError as e:
+            return {"error": str(self._helper_err(e))}
+        m = re.search(r"^ERR (.*)$", out, re.M)
+        if m:
+            return {"error": m.group(1).strip()}
+        drv = (re.search(r"^NVDRV (\S+)", out, re.M) or [None, None])[1]
+        if drv != driver or "NVSCANDONE" not in out:
+            return {"error": "pretraga biblioteke nije dovršena"}
+        hits = sorted(set(re.findall(r"^NVHIT (\d+) e8([0-9a-f]{4})feff4189c685c0\s*$", out, re.M)))
+        res = {"hits": len(hits), "file": (re.search(r"^NVFILE (.+)$", out, re.M) or [None, None])[1]}
+        if len(hits) == 1:
+            a, b = hits[0][1][:2], hits[0][1][2:]
+            res["offset"] = int(hits[0][0])
+            res["expr"] = (f"s/\\xe8\\x{a}\\x{b}\\xfe\\xff\\x41\\x89\\xc6\\x85\\xc0/"
+                           f"\\xe8\\x{a}\\x{b}\\xfe\\xff\\x29\\xc0\\x41\\x89\\xc6/g")
+        self._derived[driver] = res
+        return res
+
+    @staticmethod
+    def inject(script, driver, expr):
+        """Ubaci redak za izvedeni patch na kraj popisa patch_list u keylase skripti."""
+        if not re.fullmatch(r"\d+(\.\d+)+", driver or ""):
+            raise SSHError("Neispravna verzija drivera")
+        anchor = b"\n)\n\ncheck_version_supported ()"
+        if script.count(anchor) != 1:
+            raise SSHError("Skripta za patch nema očekivani oblik - izvedeni patch nije moguć")
+        line = f'\n    ["{driver}"]=\'{expr}\'{NVPATCH_DERIVED_MARK}'.encode()
+        i = script.index(anchor)
+        return script[:i] + line + script[i:]
+
     @staticmethod
     def _helper_err(e):
         m = str(e)
@@ -3195,6 +3268,12 @@ class NvPatch:
         sup, serr = self.supported()
         r["supported"] = None if sup is None else (r["driver"] in sup)
         r["supported_error"] = serr
+        if r["supported"] is False and (r["lib"] or r["backup"]):
+            d = self.derive(r["driver"])
+            r["derived"] = d
+            if d.get("expr"):
+                r["supported"] = True
+                r["derived_patch"] = True
         if sup:
             maj = (r["driver"] or "").split(".")[0]
             r["supported_same_branch"] = sorted((v for v in sup if v.split(".")[0] == maj),
@@ -3240,6 +3319,11 @@ class NvPatch:
             if pre.get("patched"):
                 return {"ok": True, "message": "Driver je već patchan - ništa nije mijenjano.", "log": "", "rc": 0,
                         "status": pre}
+        else:
+            pre = self.status()
+        derived = bool(pre.get("derived_patch"))
+        if derived:
+            script = self.inject(script, pre["driver"], pre["derived"]["expr"])
         self._guard("primjena patcha" if action == "patch" else "vraćanje originala")
         try:
             b64 = base64.b64encode(script).decode()
@@ -3264,7 +3348,7 @@ class NvPatch:
             if ok and action == "patch" and "Skipping patch" in text:
                 msg = "Driver je već patchan (datoteka se razlikuje od sigurnosne kopije) - ništa nije mijenjano."
             elif ok and action == "patch":
-                msg = "Patch je primijenjen."
+                msg = "Patch je primijenjen." + (" (izveden za ovaj driver)" if derived else "")
             elif ok:
                 msg = "Vraćena je originalna biblioteka drivera."
             elif "not found" in text and "Patch for this" in text:

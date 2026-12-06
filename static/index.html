@@ -2065,14 +2065,19 @@ function renderNvp(){
   else if(r.lost) pill='<span class="pill bad">patch je nestao</span>';
   else pill='<span class="pill">original</span>';
   let sup;
-  if(r.supported===true) sup='<span class="pill ok">patch postoji</span>';
+  if(r.supported===true && r.derived_patch) sup='<span class="pill ok">patch izveden</span>';
+  else if(r.supported===true) sup='<span class="pill ok">patch postoji</span>';
   else if(r.supported===false) sup='<span class="pill warn">za ovu verziju nema patcha</span>';
   else sup='<span class="pill warn">nepoznato</span>';
   let h=`<div class="toolbar" style="margin:0 0 10px;flex-wrap:wrap;gap:8px 16px">
     <span>${esc(r.gpu||'NVIDIA')}</span><span class="sub">driver <b>${esc(r.driver||'?')}</b></span>${pill}${sup}</div>`;
   if(r.lost) h+=`<div class="note warn">Driver je nadograđen${r.lost_from?` (patch je bio primijenjen na <b>${esc(r.lost_from)}</b>)`:''}, a nadogradnja je vratila originalnu biblioteku. ${r.supported?'Ponovno primijeni patch.':'Za novu verziju patch još ne postoji.'}</div>`;
+  if(r.derived_patch){
+    h+=`<div class="note">keylase za driver ${esc(r.driver)} još nema zapis, pa je JellyClean izveo patch sam: u originalnoj biblioteci${r.derived&&r.derived.file?` (<span class="path">${esc(r.derived.file)}</span>)`:''} pronađen je isti uzorak kao u podržanim driverima 580.119 – 620.70, točno jednom${r.derived&&r.derived.offset!=null?` (pomak ${r.derived.offset})`:''}. Nakon primjene se automatski provjerava ograničenje sesija; ako ne prođe, vrati original.</div>`;
+  }
   if(r.supported===false){
-    h+=`<div class="note warn">Za driver ${esc(r.driver)} u provjerenoj verziji patcha nema zapisa.${r.supported_same_branch&&r.supported_same_branch.length?` Podržane verzije iz iste grane: ${r.supported_same_branch.map(esc).join(', ')}.`:''} Nadogradi ili vrati driver na podržanu verziju, ili pričekaj novu verziju JellyCleana.</div>`;
+    const d=r.derived||{};
+    h+=`<div class="note warn">Za driver ${esc(r.driver)} u provjerenoj verziji patcha nema zapisa${d.error?` (automatsko izvođenje: ${esc(d.error)})`:(d.hits!=null?` (automatsko izvođenje: uzorak pronađen ${d.hits} puta, a mora točno jednom)`:'')}.${r.supported_same_branch&&r.supported_same_branch.length?` Podržane verzije iz iste grane: ${r.supported_same_branch.map(esc).join(', ')}.`:''} Nadogradi ili vrati driver na podržanu verziju, ili pričekaj novu verziju JellyCleana.</div>`;
   }
   if(r.supported===null && r.supported_error) h+=`<div class="note warn">${esc(r.supported_error)}</div>`;
   if(!r.lib) h+=`<div class="note warn">Biblioteka libnvidia-encode za driver ${esc(r.driver||'')} nije pronađena na standardnim mjestima.</div>`;
