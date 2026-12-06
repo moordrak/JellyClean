@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.8.0"
+APP_VERSION = "2.9.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -1154,6 +1154,364 @@ def item_file_targets(path, whole_dir):
     tp = os.path.join(d, stem + ".trickplay")
     if os.path.isdir(tp):
         out.append(tp)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Uklanjanje iz Jellyfina bez brisanja datoteka (.ignore)
+#
+# Jellyfin preskače mapu u kojoj je prazna datoteka .ignore. Od 10.11 neprazna .ignore sadrži
+# pravila u gitignore obliku, a provjerava se samo najbliža .ignore iznad datoteke. Pri sljedećem
+# skeniranju biblioteke Jellyfin stavke koje više ne vidi briše iz baze s DeleteFileLocation=false,
+# pa datoteke ostaju netaknute. JellyClean pamti što je dodao (hidden.json) da bi to mogao vratiti.
+# --------------------------------------------------------------------------
+
+
+class HideError(Exception):
+    pass
+
+
+IGNORE_NAME = ".ignore"
+
+
+def ignore_pattern(name):
+    """Pravilo koje pogađa točno ovo ime datoteke. Posebne znakove gitignorea (i razmake na rubovima,
+    jer Jellyfin reže retke) zamijeni s '?', koji pogađa bilo koji znak osim '/'."""
+    out = "".join("?" if c in "*?[]\\" else c for c in name)
+    if out[:1] in ("!", "#"):
+        out = "?" + out[1:]
+    lead = len(out) - len(out.lstrip())
+    trail = len(out) - len(out.rstrip())
+    return "?" * lead + out.strip() + "?" * trail
+
+
+def _ver_tuple(v):
+    try:
+        return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
+    except ValueError:
+        return ()
+
+
+def jf_patterns_supported():
+    """Pravila u .ignore rade od Jellyfina 10.11. Mediji su zajednički, pa to moraju podržavati
+    svi podešeni serveri - stariji Jellyfin bi s nepraznom .ignore sakrio cijelu mapu."""
+    old = []
+    for sv in SERVERS.all():
+        with use_server(sv):
+            if not JF.enabled():
+                continue
+            v = (JF.server or {}).get("version")
+            if _ver_tuple(v) < (10, 11):
+                old.append(f"{sv.name} ({v or 'verzija nepoznata'})")
+    return (not old), old
+
+
+def _jf_library_dirs():
+    """Lokalne putanje korijena Jellyfin biblioteka (tamo se .ignore nikad ne stavlja)."""
+    out = set()
+    for sv in SERVERS.all():
+        with use_server(sv):
+            if not JF.enabled():
+                continue
+            try:
+                for lib in JF.req("GET", "/Library/VirtualFolders") or []:
+                    for l in lib.get("Locations") or []:
+                        out.add(os.path.realpath(map_jf_path(l.rstrip("/"))))
+            except Exception:
+                pass
+    return out
+
+
+def _read_ignore(path):
+    if not os.path.lexists(path):
+        return None
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise HideError(f"{path} nije obična datoteka")
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
+def _write_ignore(path, content):
+    tmp = path + ".jctmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(content)
+    os.replace(tmp, path)
+
+
+def _check_hide_dir(d, lib_dirs):
+    rd = os.path.realpath(d)
+    if not os.path.isdir(rd):
+        raise HideError(f"Mapa ne postoji: {d}")
+    mr = media_root_for(rd)
+    if not mr:
+        raise HideError(f"Mapa nije unutar medijskih mapa: {d}")
+    if rd == os.path.realpath(mr[1]) or rd in lib_dirs:
+        raise HideError("To je korijen biblioteke - .ignore bi sakrio cijelu biblioteku")
+    if is_within(rd, os.path.join(mr[1], CFG["trash_name"])):
+        raise HideError("Mapa je u kanti")
+    return rd, os.path.realpath(mr[1])
+
+
+def _ancestor_ignore(d, root):
+    """Najbliža .ignore iznad mape d (do korijena medijske mape)."""
+    p = os.path.dirname(d)
+    while is_within(p, root):
+        f = os.path.join(p, IGNORE_NAME)
+        if os.path.lexists(f):
+            return f
+        if p == root:
+            break
+        p = os.path.dirname(p)
+    return None
+
+
+def plan_hide(video_path, whole_dir, lib_dirs, patterns_ok):
+    """Što treba upisati da Jellyfin ne vidi ovu stavku. Vraća (dir, line, content_paths);
+    line None znači praznu .ignore (cijela mapa)."""
+    if whole_dir:
+        d, root = _check_hide_dir(video_path, lib_dirs)
+        return d, None, [d]
+    if not video_path or not os.path.isfile(video_path):
+        raise HideError(f"Datoteka ne postoji: {video_path}")
+    d, root = _check_hide_dir(os.path.dirname(video_path), lib_dirs)
+    if not patterns_ok:
+        raise HideError("Datoteka dijeli mapu s drugim videima. Za skrivanje pojedine datoteke "
+                        "svi Jellyfin serveri moraju biti 10.11 ili noviji")
+    anc = _ancestor_ignore(d, root)
+    if anc:
+        raise HideError(f"Nadređena mapa već ima {anc}; nova .ignore bi je zasjenila. Uredi je ručno")
+    return d, ignore_pattern(os.path.basename(video_path)), item_file_targets(video_path, whole_dir=False)
+
+
+def apply_hide(d, line):
+    """Upiši pravilo u d/.ignore. Vraća zapis izmjene za kasnije vraćanje."""
+    f = os.path.join(d, IGNORE_NAME)
+    content = _read_ignore(f)
+    if content is not None and not content.strip():
+        if line is None:
+            return {"file": f, "created": False, "lines": [], "already": True}
+        raise HideError("Mapa je već skrivena (prazna .ignore)")
+    if line is None:
+        if content is None:
+            _write_ignore(f, "")
+            return {"file": f, "created": True, "lines": []}
+        line = "*"          # postojeća pravila: '*' skriva sve u mapi
+    if content is not None and line in [l.strip() for l in content.split("\n")]:
+        return {"file": f, "created": False, "lines": [], "already": True}
+    new = (content.rstrip("\n") + "\n" if content else "") + line + "\n"
+    _write_ignore(f, new)
+    return {"file": f, "created": content is None, "lines": [line]}
+
+
+def revert_hide(edit):
+    """Ukloni ono što je JellyClean dodao u .ignore. Vraća opis ili None."""
+    f = edit["file"]
+    content = _read_ignore(f)
+    if content is None:
+        return None
+    if not edit["lines"]:
+        if not edit["created"]:
+            return None
+        if not content.strip():
+            os.remove(f)
+            return f"obrisana {f}"
+        return f"{f} ostavljena (u međuvremenu su dodana pravila)"
+    lines = content.split("\n")
+    for ours in edit["lines"]:
+        for i, l in enumerate(lines):
+            if l.strip() == ours:
+                del lines[i]
+                break
+    rest = "\n".join(lines)
+    if not rest.strip():
+        # prazna .ignore bi sakrila cijelu mapu
+        os.remove(f)
+        return f"obrisana {f}"
+    _write_ignore(f, rest if rest.endswith("\n") else rest + "\n")
+    return f"vraćena {f}"
+
+
+class HiddenStore:
+    """DATA_DIR/hidden.json: stavke koje je JellyClean uklonio iz Jellyfina bez brisanja datoteka."""
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.file = os.path.join(CFG["data_dir"], "hidden.json")
+
+    def load(self):
+        try:
+            with open(self.file, encoding="utf-8") as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return []
+
+    def save(self, items):
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        tmp = self.file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self.file)
+
+    def jf_ids(self):
+        return {e["jf_id"] for e in self.load() if e.get("jf_id")}
+
+    def get(self, eid):
+        for e in self.load():
+            if e["id"] == eid:
+                return e
+        raise HideError("Nema te stavke na popisu uklonjenih")
+
+    def drop(self, eid):
+        with self.lock:
+            self.save([e for e in self.load() if e["id"] != eid])
+
+
+HIDDEN = HiddenStore()
+
+
+def _hide_units(ids, scope):
+    """Iz ID-eva napravi jedinice za uklanjanje: [{jf_id, kind, name, year, size, videos:[(path, whole_dir)]}]."""
+    units = []
+    with JF.lock:
+        n_users = len(JF.users)
+        for iid in ids:
+            if scope in ("series", "series_watched"):
+                s = JF.series.get(iid)
+                if not s:
+                    units.append({"jf_id": iid, "kind": "series", "name": iid, "videos": [], "size": 0})
+                    continue
+                if scope == "series":
+                    units.append({"jf_id": iid, "kind": "series", "name": s["name"], "year": s.get("year"),
+                                  "size": s["size"], "videos": [(s["path"], True)] if s["path"] else []})
+                else:
+                    eps = [r for r in JF.items.values()
+                           if r["type"] == "Episode" and (r["series_id"] or r["series"]) == iid
+                           and len(set(r["played_by"])) >= n_users and r["path"]]
+                    units.append({"jf_id": None, "kind": "episodes", "series_id": iid,
+                                  "name": f"{s['name']}: {len(eps)} odgledanih epizoda", "year": s.get("year"),
+                                  "size": sum(r["size"] or 0 for r in eps),
+                                  "videos": [(r["path"], False) for r in eps]})
+                continue
+            r = JF.items.get(iid)
+            if not r:
+                units.append({"jf_id": iid, "kind": "movie", "name": iid, "videos": [], "size": 0})
+                continue
+            whole = False
+            if r["type"] == "Movie" and r["path"]:
+                t = item_file_targets(r["path"], whole_dir=True)
+                whole = len(t) == 1 and os.path.isdir(t[0])
+            units.append({"jf_id": iid, "kind": "movie" if r["type"] == "Movie" else "episode",
+                          "name": r["name"] if r["type"] == "Movie" else
+                          f"{r['series']} S{r['season'] or 0:02}E{r['episode'] or 0:02}",
+                          "year": r.get("year"), "size": r["size"] or 0,
+                          "videos": [(os.path.dirname(r["path"]) if whole else r["path"], whole)] if r["path"] else []})
+    return units
+
+
+def jf_hide(ids, scope, dry_run=False):
+    patterns_ok, old = jf_patterns_supported()
+    lib_dirs = _jf_library_dirs()
+    srv = cur_server()
+    already = HIDDEN.jf_ids()
+    results = []
+    for u in _hide_units(ids, scope):
+        res = {"name": u["name"], "year": u.get("year"), "size": u["size"], "ok": False, "changes": []}
+        try:
+            if u["jf_id"] and u["jf_id"] in already:
+                raise HideError("Već je uklonjeno iz Jellyfina")
+            if not u["videos"]:
+                raise HideError("Stavka nema datoteku na disku koju JellyClean vidi (provjeri PATH_MAP)")
+            plans = [plan_hide(p, whole, lib_dirs, patterns_ok) for p, whole in u["videos"]]
+            res["changes"] = [{"file": os.path.join(d, IGNORE_NAME),
+                               "rule": "(prazna – cijela mapa)" if line is None else line} for d, line, _ in plans]
+            if not dry_run:
+                edits = []
+                try:
+                    for d, line, _ in plans:
+                        edits.append(apply_hide(d, line))
+                except Exception:
+                    for e in edits:
+                        try:
+                            revert_hide(e)
+                        except Exception:
+                            pass
+                    raise
+                entry = {"id": os.urandom(8).hex(), "jf_id": u["jf_id"], "kind": u["kind"],
+                         "series_id": u.get("series_id"), "name": u["name"], "year": u.get("year"),
+                         "size": u["size"], "server": srv.id, "server_name": srv.name,
+                         "paths": [p for _, _, cp in plans for p in cp],
+                         "edits": [e for e in edits if not e.get("already")], "at": now_iso()}
+                with HIDDEN.lock:
+                    items = HIDDEN.load()
+                    items.append(entry)
+                    HIDDEN.save(items)
+                log(f"Uklonjeno iz Jellyfina (datoteke ostaju): {u['name']} → "
+                    + ", ".join(f"{e['file']} {e['lines'] or '(prazna)'}" for e in edits))
+            res["ok"] = True
+        except HideError as e:
+            res["error"] = str(e)
+        except OSError as e:
+            res["error"] = f"{e.strerror or e}"
+        results.append(res)
+    if not dry_run and any(r["ok"] for r in results):
+        _after_hide_change()
+    return {"results": results, "patterns_ok": patterns_ok, "old_servers": old}
+
+
+def _after_hide_change():
+    refresh_all_libraries()
+
+    def later():
+        time.sleep(45)
+        sync_all_servers(background=False)
+    CtxThread(target=later, daemon=True).start()
+
+
+def jf_unhide(eid):
+    with HIDDEN.lock:
+        e = HIDDEN.get(eid)
+        done = []
+        for ed in e["edits"]:
+            r = revert_hide(ed)
+            if r:
+                done.append(r)
+        HIDDEN.drop(eid)
+    log(f"Vraćeno u Jellyfin: {e['name']}" + (" (" + "; ".join(done) + ")" if done else ""))
+    _after_hide_change()
+    return {"name": e["name"], "changes": done}
+
+
+def jf_hidden_delete(eid, permanent, dry_run):
+    """Obriši datoteke stavke koja je već uklonjena iz Jellyfina."""
+    e = HIDDEN.get(eid)
+    paths = [p for p in e["paths"] if os.path.lexists(p)]
+    if not paths:
+        raise HideError("Datoteke te stavke više ne postoje na disku")
+    res = delete_paths(paths, permanent, dry_run)
+    if not dry_run and all(r["ok"] for r in res):
+        with HIDDEN.lock:
+            for ed in e["edits"]:
+                try:
+                    revert_hide(ed)      # pravila za datoteke kojih više nema nisu potrebna
+                except Exception:
+                    pass
+            HIDDEN.drop(eid)
+    return res
+
+
+def jf_hidden_list():
+    out = []
+    for e in HIDDEN.load():
+        sv = SERVERS.get(e.get("server")) if e.get("server") else None
+        still = None
+        if sv is not None and e.get("jf_id"):
+            with use_server(sv):
+                with JF.lock:
+                    if JF.synced and JF.synced > e["at"]:
+                        still = e["jf_id"] in JF.items or e["jf_id"] in JF.series
+        out.append(dict(e, on_disk=any(os.path.lexists(p) for p in e["paths"]),
+                        disk_size=sum(tree_size(p) for p in e["paths"] if os.path.lexists(p)),
+                        still_in_jellyfin=still))
+    out.sort(key=lambda x: x["at"], reverse=True)
     return out
 
 
@@ -5588,12 +5946,15 @@ def largest_files(min_mb=0, older_days=0, ext=None, q=None, limit=300, root=None
 
 
 def jf_list():
+    hidden = HIDDEN.jf_ids()
     with JF.lock:
         n_users = len(JF.users)
         movies = [dict(r, watched_all=(n_users > 0 and len(set(r["played_by"])) >= n_users))
-                  for r in JF.items.values() if r["type"] == "Movie"]
+                  for r in JF.items.values() if r["type"] == "Movie" and r["id"] not in hidden]
         series = []
         for s in JF.series.values():
+            if s["id"] in hidden:
+                continue
             sc = dict(s)
             sc["seasons"] = [dict(v, season=k) for k, v in sorted(s["seasons"].items(),
                                                                      key=lambda x: int(x[0]) if x[0].isdigit() else 999)]
@@ -5615,7 +5976,7 @@ def jf_list():
             "plugin_libs": JF.plugin_libs, "plugin_skipped": JF.plugin_skipped,
             "movies": movies, "series": series, "orphans": orphans[:1000],
             "orphans_size": sum(o["size"] for o in orphans), "missing_on_disk": missing[:500],
-            "missing_count": len(missing), "path_map": CFG["path_map"]}
+            "missing_count": len(missing), "path_map": CFG["path_map"], "hidden_count": len(HIDDEN.load())}
 
 
 # ---------------- prijava (sesije umjesto Basic auth popupa) ----------------
@@ -5982,6 +6343,8 @@ class Handler(BaseHTTPRequestHandler):
                                             "duplicates": SCAN.duplicates[:1000]})
             if u.path == "/api/trash":
                 return self._send(200, {"batches": trash_list(), "trash_days": CFG["trash_days"]})
+            if u.path == "/api/jellyfin/hidden":
+                return self._send(200, {"items": jf_hidden_list()})
             if u.path == "/api/jellyfin":
                 return self._send(200, jf_list())
             if u.path == "/api/jfconfig":
@@ -6117,9 +6480,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"error": "Nema putanja"})
                 res = delete_paths(paths, bool(body.get("permanent")), bool(body.get("dry_run")))
                 return self._send(200, {"results": res, "trash": CFG["trash"] and not body.get("permanent")})
+            if u.path == "/api/jellyfin/hide":
+                ids = body.get("ids") or []
+                scope = body.get("scope", "item")
+                if not isinstance(ids, list) or not ids or scope not in ("item", "series", "series_watched"):
+                    return self._send(400, {"error": "Nema odabranih stavki"})
+                return self._send(200, jf_hide(ids, scope, bool(body.get("dry_run"))))
+            if u.path == "/api/jellyfin/unhide":
+                try:
+                    return self._send(200, jf_unhide(body.get("id") or ""))
+                except HideError as e:
+                    return self._send(400, {"error": str(e)})
+            if u.path == "/api/jellyfin/hidden/delete":
+                permanent = bool(body.get("permanent"))
+                if permanent and not body.get("dry_run") and body.get("confirm") != "OBRIŠI":
+                    return self._send(400, {"error": "Trajno brisanje traži potvrdu (upiši OBRIŠI)"})
+                try:
+                    res = jf_hidden_delete(body.get("id") or "", permanent, bool(body.get("dry_run")))
+                except HideError as e:
+                    return self._send(400, {"error": str(e)})
+                return self._send(200, {"results": res, "trash": CFG["trash"] and not permanent})
             if u.path == "/api/jellyfin/delete":
                 ids = body.get("ids") or []
                 scope = body.get("scope", "item")
+                if body.get("permanent") and not body.get("dry_run") and body.get("confirm") != "OBRIŠI":
+                    return self._send(400, {"error": "Trajno brisanje traži potvrdu (upiši OBRIŠI)"})
                 targets = JF.delete_targets(ids, scope)
                 if not targets:
                     return self._send(400, {"error": "Za odabrane stavke nema datoteka na disku "

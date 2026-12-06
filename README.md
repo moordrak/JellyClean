@@ -10,7 +10,8 @@ Web servis za pregled i čišćenje prostora na Jellyfin poslužitelju. Nema van
 - **Jellyfin** (preko API-ja):
   - filmovi i serije s podatkom tko ih je pogledao, kad su zadnji put gledani i kad su dodani
   - filtri *pogledali svi korisnici*, *nitko nije pogledao* i *nije gledano X dana*
-  - brisanje cijelog filma (mapa), cijele serije ili samo epizoda koje su pogledali svi
+  - **uklanjanje iz Jellyfina bez brisanja datoteka** (zadano): JellyClean u mapu stavlja `.ignore`, pa je Jellyfin pri skeniranju izbaci iz biblioteke, a datoteke ostaju. Popis „Uklonjeno iz Jellyfina” nudi vraćanje ili kasnije brisanje datoteka
+  - uz uklanjanje i brisanje datoteka (u kantu ili trajno, uz upisanu potvrdu „OBRIŠI”) za cijeli film (mapa), cijelu seriju ili samo epizode koje su pogledali svi
   - video datoteke koje postoje na disku, a Jellyfin ih ne poznaje
   - pokretanje Jellyfinovih zadataka održavanja (čišćenje cache i transcode mapa, logova itd.)
 - **Jellyfin config** (preko SSH-a do računala na kojem radi Jellyfin):
