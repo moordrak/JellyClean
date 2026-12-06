@@ -419,6 +419,7 @@ a.btn{text-decoration:none;display:inline-block}
       </select>
       <label>X dana <input type="number" id="jf-days" value="180"></label>
       <label>Traži <input id="jf-q"></label>
+      <label>Sortiraj <select id="jf-sort"></select></label>
     </span>
     <button class="btn" id="jf-sync">Osvježi iz Jellyfina</button>
     <span class="sub" id="jf-sum"></span>
@@ -1003,7 +1004,28 @@ function jfFilter(r){
   if(f==='stale'){ const lp = ago(r.last_played), ad = ago(r.added); return (lp===null ? (ad===null || ad>days) : lp>days); }
   return true;
 }
-function sortRows(rows){ const {key,dir}=jfSort; return rows.sort((a,b)=>{ let x=a[key],y=b[key]; if(x==null) return 1; if(y==null) return -1; return (x>y?1:x<y?-1:0)*dir; }); }
+// izvedeni ključevi za sortiranje: koliko je korisnika pogledalo film / koliki dio serije je odgledan
+const JF_SORTKEY = {
+  watched: r => r.played_by ? new Set(r.played_by).size : (r.episodes ? r.watched_all/r.episodes : 0),
+  watched_any: r => r.episodes ? r.watched_any/r.episodes : 0,
+  name: r => (r.name||'').toLocaleLowerCase('hr'),
+  last_played: r => r.last_played || '0000',   // nikad gledano = najstarije
+};
+const JF_SORTS = {
+  movies: [['size',-1,'veličina ↓'],['size',1,'veličina ↑'],['watched',-1,'pogledalo najviše korisnika'],['watched',1,'pogledalo najmanje korisnika'],
+           ['last_played',-1,'zadnje gledano: najnovije'],['last_played',1,'zadnje gledano: najstarije'],['added',-1,'dodano: najnovije'],['added',1,'dodano: najstarije'],['name',1,'naziv filma A–Ž'],['name',-1,'naziv filma Ž–A'],['year',-1,'godina: najnovije'],['year',1,'godina: najstarije']],
+  series: [['size',-1,'veličina ↓'],['size',1,'veličina ↑'],['watched',-1,'odgledano (svi): najveći dio'],['watched',1,'odgledano (svi): najmanji dio'],
+           ['watched_any',-1,'gledao bar netko: najveći dio'],['watched_all_size',-1,'odgledano (svi): najviše GB'],
+           ['last_played',-1,'zadnje gledano: najnovije'],['last_played',1,'zadnje gledano: najstarije'],['added',-1,'dodano: najnovije'],['name',1,'naziv serije A–Ž'],['name',-1,'naziv serije Ž–A'],['episodes',-1,'broj epizoda ↓']],
+};
+function fillSortSel(kind){
+  const sel=$('#jf-sort'), opts=JF_SORTS[kind]; if(!opts) return;
+  const cur=`${jfSort.key}:${jfSort.dir}`;
+  sel.innerHTML = opts.map(([k,d,l])=>`<option value="${k}:${d}">${l}</option>`).join('') + (opts.some(([k,d])=>`${k}:${d}`===cur)?'':`<option value="${cur}">${esc(jfSort.key)} ${jfSort.dir>0?'↑':'↓'}</option>`);
+  sel.value = cur;
+}
+$('#jf-sort').onchange = e => { const [k,d]=e.target.value.split(':'); jfSort={key:k, dir:Number(d)}; renderJf(); };
+function sortRows(rows){ const {key,dir}=jfSort, g = JF_SORTKEY[key] || (r=>r[key]); return rows.sort((a,b)=>{ let x=g(a),y=g(b); if(x==null||x==='') return 1; if(y==null||y==='') return -1; return (x>y?1:x<y?-1:0)*dir; }); }
 function th(key,label,num){ return `<th class="${num?'num':''}" data-sort="${key}">${label}${jfSort.key===key?(jfSort.dir>0?' ▲':' ▼'):''}</th>`; }
 function lastPlayed(r){ const d=ago(r.last_played); return d===null?'<span class="muted">nikad</span>':`${fdate(r.last_played)} <span class="muted">(${Math.round(d)} d)</span>`; }
 function renderJf(){
@@ -1020,10 +1042,11 @@ function renderJf(){
     bindAll('#jf-all','#jf-table'); return;
   }
   const nu = JFD.users.length;
+  fillSortSel(kind);
   if(kind==='movies'){
     const rows = sortRows(JFD.movies.filter(jfFilter));
     $('#jf-sum').textContent = `${rows.length} filmova · ${fmt(rows.reduce((a,r)=>a+(r.size||0),0))}`;
-    head.innerHTML = `<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th>${th('name','Film')}${th('size','Veličina',1)}<th>Pogledali</th>${th('last_played','Zadnje gledano')}${th('added','Dodano')}</tr>`;
+    head.innerHTML = `<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th>${th('name','Film')}${th('size','Veličina',1)}${th('watched','Pogledali')}${th('last_played','Zadnje gledano')}${th('added','Dodano')}</tr>`;
     body.innerHTML = rows.map(r=>`<tr><td>${r.on_disk?`<input type="checkbox" class="sel" data-mode="jf:item" data-key="${r.id}" data-size="${r.size||0}">`:''}</td>
       <td>${esc(r.name)} ${r.year?`<span class="muted">(${r.year})</span>`:''}<div class="path muted">${esc(r.path)}</div>${r.on_disk?'':'<span class="pill bad">nije na disku</span>'}</td>
       <td class="num">${fmt(r.size)}</td>
@@ -1033,7 +1056,7 @@ function renderJf(){
   } else {
     const rows = sortRows(JFD.series.filter(jfFilter));
     $('#jf-sum').textContent = `${rows.length} serija · ${fmt(rows.reduce((a,r)=>a+(r.size||0),0))}`;
-    head.innerHTML = `<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th>${th('name','Serija')}${th('size','Veličina',1)}${th('watched_all_size','Odgledano (svi)',1)}<th>Epizode</th>${th('last_played','Zadnje gledano')}<th></th></tr>`;
+    head.innerHTML = `<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th>${th('name','Serija')}${th('size','Veličina',1)}${th('watched_all_size','Odgledano (svi)',1)}${th('watched','Epizode')}${th('last_played','Zadnje gledano')}<th></th></tr>`;
     body.innerHTML = rows.map(s=>{
       const seasons = s.seasons.map(x=>`S${esc(x.season)}: ${x.watched_all}/${x.episodes} · ${fmt(x.size)}`).join(' &nbsp;|&nbsp; ');
       return `<tr><td>${s.on_disk?`<input type="checkbox" class="sel" data-mode="jf:series" data-key="${esc(s.id)}" data-size="${s.size}">`:''}</td>
