@@ -243,6 +243,32 @@ bash proxmox/jellyfin-docker2lxc.sh --text     # bez prozora
 bash proxmox/jellyfin-docker2lxc.sh --sync-nvidia <ID>   # nakon nadogradnje NVIDIA drajvera na hostu
 ```
 
+## Seerr: vlastiti logotip i jednostavna prijava
+
+Kartica **Alati → Seerr** mijenja izgled [Seerra](https://github.com/seerr-team/seerr):
+
+- **vlastiti logotip** (PNG, JPG, WebP, GIF ili SVG, do 2 MB): jedan za prijavu, drugi (nije obavezan) za izbornik nakon prijave
+- **prijava samo s korisničkim imenom i lozinkom**: po želji se skrivaju izbor jezika, naslov „Login with Jellyfin”, „Zaboravljena lozinka”, Quick Connect i ostali načini prijave („Or sign in with”, Seerr/Plex račun). Gumb *Sign In* ostaje.
+- vlastiti CSS za ostale sitnice
+- **automatsko vraćanje**: ažuriranje Seerra briše prilagodbu, pa je JellyClean svakih 15 minuta provjeri i po potrebi vrati
+
+Skrivanje je samo vizualno: Quick Connect i lokalna prijava i dalje rade preko API-ja. Ako ih želiš potpuno isključiti, isključi ih u postavkama Seerra (*Settings → Users*).
+
+**Kako radi.** Na računalu sa Seerrom (LXC s `/opt/seerr` ili Docker host sa Seerr kontejnerom) radi `/usr/local/sbin/jellyclean-seerr-agent`. JellyClean mu šalje samo CSS i slike, a agent:
+- napravi mapu `<seerr>/jellyclean/` (`inject.js`, `style.css`, logotipi)
+- doda jedan redak na vrh `<seerr>/dist/index.js` koji učitava `inject.js` i restarta Seerr (samo prvi put; promjene CSS-a i logotipa vrijede odmah)
+
+`inject.js` poslužuje logotip na adresama `/logo_stacked.svg` i `/logo_full.svg` i umeće `<style>` u HTML stranice. Ništa drugo u Seerru se ne mijenja, a **Ukloni prilagodbu** vraća izvorno stanje.
+
+**Pristup** je isti kao za Proxmox: *Postavi pristup* → naredba koju pokrećeš kao root na računalu sa Seerrom. Ona u `authorized_keys` roota upiše ključ s `from="<IP JellyCleana>",command="/usr/local/sbin/jellyclean-seerr-agent <ID>",restrict`, pa ključ može pokrenuti samo agenta (`status`, `apply`, `remove`, `restart`, `revoke`).
+
+Seerr se pronalazi sam (systemd jedinica `seerr`, `/opt/seerr`, Docker kontejner sa „seerr” u nazivu ili imageu). Ako ga ne nađe, upiši ga u `/etc/jellyclean-seerr.conf`:
+```
+SEERR_DIR=/opt/seerr          # ili SEERR_CONTAINER=seerr
+SEERR_UNIT=seerr              # systemd jedinica za restart (LXC)
+```
+Stanje je u `DATA_DIR/seerr.json`, logotipi u `DATA_DIR/seerr/`, ključ u `DATA_DIR/ssh/seerr`.
+
 ## Backup i restore
 
 Kartica **Backup i restore** radi dvije vrste sigurnosnih kopija. Spremaju se **lokalno** (`DATA_DIR/backups` u JellyCleanu) ili na **NAS preko NFS-a** (vidi [Pohrana na NAS](#pohrana-na-nas-nfs)). Mogu se preuzeti kao `.tar` i učitati u drugi JellyClean.

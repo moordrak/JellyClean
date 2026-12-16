@@ -201,6 +201,28 @@ header{gap:12px}
 @media (max-width:760px){.svf fieldset{grid-template-columns:1fr}.svf .w1,.svf .w2,.svf .w3,.svf .w5{grid-column:1/-1}}
 .svb-cmd{display:flex;gap:8px;align-items:stretch;margin:8px 0}
 /* ---- migracija ---- */
+.sr-grid{display:grid;grid-template-columns:minmax(340px,440px) 1fr;gap:16px;align-items:start}
+@media(max-width:1000px){.sr-grid{grid-template-columns:1fr}}
+.sr-logos{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:640px){.sr-logos{grid-template-columns:1fr}}
+.sr-logo .lp{height:110px;border-radius:8px;background:#111827;border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;margin:8px 0 10px;overflow:hidden}
+.sr-logo .lp img{max-width:92%;max-height:96px;object-fit:contain}
+.sr-opts{display:grid;gap:8px}
+.sr-css{margin-top:12px}.sr-css summary{cursor:pointer;color:var(--muted);font-size:13px}
+.sr-css textarea{width:100%;margin-top:8px;font-family:var(--mono);font-size:12.5px;background:rgba(0,0,0,.3);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;box-sizing:border-box}
+.sr-form{display:grid;grid-template-columns:110px 1fr;gap:8px 10px;align-items:center;margin:10px 0}
+.sr-form input{width:100%;box-sizing:border-box}
+.sr-prev{background:#111827;border-radius:10px;padding:22px 16px;display:flex;flex-direction:column;align-items:center;gap:14px;position:relative;font-family:Inter,system-ui,sans-serif}
+.sr-prev .pl{height:72px;display:flex;align-items:center;justify-content:center}.sr-prev .pl img{max-height:72px;max-width:240px;object-fit:contain}
+.sr-prev .pf{background:rgba(31,41,55,.7);border-radius:8px;padding:16px;width:min(280px,100%);display:flex;flex-direction:column;gap:8px;box-sizing:border-box}
+.sr-prev .pf i{display:block;font-style:normal;font-size:12px;border-radius:5px;padding:7px 9px;background:rgba(55,65,81,.8);color:#9ca3af;border:1px solid #4b5563}
+.sr-prev .pf .t{background:none;border:0;color:#e5e5e5;text-align:center;font-weight:700;font-size:13px}
+.sr-prev .pf .b{background:#4f46e5;color:#fff;text-align:center;border-color:#6366f1}
+.sr-prev .pf .g{background:none;text-align:center;color:#e5e7eb}
+.sr-prev .pf .a{background:none;border:0;padding:0;color:#6366f1;text-align:right}
+.sr-prev .pf .d{background:none;border:0;padding:2px 0;color:#9ca3af;text-align:center}
+.sr-prev .lang{position:absolute;right:10px;top:8px;color:#9ca3af;font-size:13px}
+.sr-prev .x{display:none!important}
 .mg-grid{display:grid;grid-template-columns:minmax(340px,440px) 1fr;gap:16px;align-items:start}
 @media (max-width:1100px){.mg-grid{grid-template-columns:1fr}}
 .pve-card .kv{display:grid;grid-template-columns:130px 1fr;gap:5px 10px;font-size:13px;margin:10px 0}
@@ -357,6 +379,8 @@ a.btn{text-decoration:none;display:inline-block}
     <button data-tab="migrate" title="Migracija Jellyfina iz Dockera u Proxmox LXC"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/><path d="M8 12h8M13.5 9.5L16 12l-2.5 2.5"/></svg><span>Migracija</span></button>
     <button data-tab="servers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>Serveri</span></button>
     <button data-tab="logs" title="Dnevnik rada JellyCleana"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h2"/></svg><span>Dnevnik</span></button>
+    <div class="nav-h">Alati</div>
+    <button data-tab="seerr" title="Vlastiti logotip i jednostavna prijava na Seerru"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0 5 5L13 18a2.8 2.8 0 0 1-4-4z"/><path d="M9 14l-5.3 5.3a1 1 0 0 0 0 1.4l-.1-.1a1 1 0 0 0 1.4 0L10.3 15"/></svg><span>Seerr</span></button>
   </nav>
 </aside>
 <main>
@@ -573,6 +597,42 @@ a.btn{text-decoration:none;display:inline-block}
     <button class="btn danger" id="lg-clear">Obriši</button>
   </div>
   <pre class="lg-view" id="lg-view"></pre>
+</section>
+
+<!-- ALATI: SEERR -->
+<section class="tab" id="tab-seerr">
+  <div class="tab-head"><h2>Seerr</h2><p>Vlastiti logotip i prijava samo s korisničkim imenom i lozinkom</p></div>
+  <div class="sr-grid">
+    <div>
+      <div class="section"><h2>Pristup Seerru</h2><div class="card pve-card" id="sr-card"><div class="sub">Provjeravam…</div></div><div class="card" id="sr-setup" style="display:none;margin-top:12px"></div></div>
+      <div class="note" style="margin-top:12px">JellyClean na računalu sa Seerrom <b>nema shell</b>. Njegov ključ smije pokrenuti samo agenta i samo s adrese JellyCleana.
+        Agent u Seerr dodaje mapu <code>jellyclean/</code> i jedan redak na vrh <code>dist/index.js</code>; ostatak Seerra se ne mijenja. „Ukloni prilagodbu” vraća Seerr u izvorno stanje.</div>
+      <div class="section" style="margin-top:18px"><h2>Pregled prijave</h2><div class="sr-prev" id="sr-prev"></div></div>
+    </div>
+    <div>
+      <div class="section"><h2>Logotip</h2>
+        <div class="sr-logos">
+          <div class="card sr-logo" data-w="login"></div>
+          <div class="card sr-logo" data-w="nav"></div>
+        </div>
+      </div>
+      <div class="section" style="margin-top:18px"><h2>Prijava</h2>
+        <div class="card"><p class="sub" style="margin:0 0 10px">Na prijavi ostaju korisničko ime, lozinka i gumb za prijavu. Ukloni:</p>
+          <div id="sr-hide" class="sr-opts"></div>
+          <details class="sr-css"><summary>Vlastiti CSS (napredno)</summary>
+            <textarea id="sr-css" rows="6" spellcheck="false" placeholder="npr. .bg-gray-900 { background: #000 !important; }"></textarea>
+          </details>
+          <label class="lg-sw" style="margin-top:12px"><input type="checkbox" id="sr-auto"><span><b>Automatski vrati nakon ažuriranja Seerra</b><small>JellyClean svakih 15 minuta provjeri je li prilagodba još na mjestu (ažuriranje Seerra je briše) i vrati je</small></span></label>
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:14px">
+        <button class="btn primary" id="sr-apply" disabled>Primijeni na Seerr</button>
+        <button class="btn" id="sr-restart" disabled>Restartaj Seerr</button>
+        <button class="btn danger" id="sr-remove" disabled>Ukloni prilagodbu</button>
+        <span id="sr-state" class="sub"></span>
+      </div>
+    </div>
+  </div>
 </section>
 
 <!-- BACKUP -->
@@ -832,7 +892,7 @@ $$('#nav button').forEach(b=>b.onclick=()=>{
   try{ b.scrollIntoView({block:'nearest',inline:'nearest'}); }catch(e){}
 });
 function refreshCurrent(){
-  ({overview:renderOverview, browse:()=>loadDir(browsePath), files:loadFiles, jellyfin:loadJf, junk:loadJunk, trash:loadTrash, jfconfig:()=>loadJc(false), paths:loadPc, enctest:()=>{ loadEt(); loadNvp(); gmStart(); }, servers:loadSv, logs:loadLogs, backup:loadBk, migrate:()=>loadPve(true)}[current]||(()=>{}))();
+  ({overview:renderOverview, browse:()=>loadDir(browsePath), files:loadFiles, jellyfin:loadJf, junk:loadJunk, trash:loadTrash, jfconfig:()=>loadJc(false), paths:loadPc, enctest:()=>{ loadEt(); loadNvp(); gmStart(); }, servers:loadSv, logs:loadLogs, backup:loadBk, migrate:()=>loadPve(true), seerr:()=>loadSr(true)}[current]||(()=>{}))();
 }
 
 // ---------------- pregled ----------------
@@ -2449,6 +2509,144 @@ $('#lg-keep').onchange=e=>lgSave({keep:Number(e.target.value)});
 $('#lg-n').onchange=loadLogs; $('#lg-live').onchange=loadLogs;
 let LG_QT=null; $('#lg-q').oninput=()=>{ clearTimeout(LG_QT); LG_QT=setTimeout(loadLogs,300); };
 $('#lg-clear').onclick=async()=>{ if(!confirm('Obrisati sve datoteke dnevnika?')) return; try{ await api('/api/logs/clear',{}); }catch(e){ return toast(e.message,true); } loadLogs(); };
+
+// ---------------- alati: seerr ----------------
+let SR=null, SR_FORM=false;
+const SR_PILL={ok:['ok','veza radi'], none:['','nije postavljen'], pending:['warn','čeka naredbu na Seerr računalu'], unchecked:['','nije provjereno'],
+  ip_changed:['bad','IP adresa promijenjena'], auth:['bad','ključ odbijen'], key_missing:['bad','ključ nedostaje'], unreachable:['bad','nedostupno'],
+  hostkey:['bad','host ključ promijenjen'], agent:['bad','greška agenta'], error:['bad','greška']};
+async function loadSr(check){
+  try{ SR=await api('/api/seerr'+(check===false?'?check=0':'')); }
+  catch(e){ $('#sr-card').innerHTML=`<div class="note warn">${esc(e.message)}</div>`; return; }
+  renderSr();
+}
+function srDirty(){ return !!(SR && SR.applied && SR.applied.rev!==SR.current_rev); }
+function renderSr(){
+  const s=SR, r=s.remote||{};
+  const [cls,lbl]=SR_PILL[s.state]||['',s.state];
+  const notes=[];
+  if(s.message) notes.push(`<div class="note warn" style="margin:8px 0 0">${esc(s.message)}</div>`);
+  if(s.state==='pending') notes.push(`<div class="note warn" style="margin:8px 0 0">Pokreni naredbu kao root na računalu sa Seerrom (${esc(s.host)}), pa klikni <b>Provjeri vezu</b>.</div>`);
+  if(s.outdated) notes.push(`<div class="note warn" style="margin:8px 0 0">Na računalu sa Seerrom je agent v${esc(r.agent)}, a ovaj JellyClean nosi v${esc(s.bundled)}. Klikni <b>Postavi pristup</b> i pokreni novu naredbu.</div>`);
+  if(s.state==='ok' && r.patched===false && s.applied) notes.push(`<div class="note warn" style="margin:8px 0 0">Prilagodba više nije u Seerru (Seerr je vjerojatno ažuriran).${s.opts.auto?' JellyClean će je uskoro sam vratiti, ili klikni <b>Primijeni na Seerr</b>.':' Klikni <b>Primijeni na Seerr</b>.'}</div>`);
+  const ipd = s.ip && s.current_ip && s.ip!==s.current_ip;
+  let btns = s.host ? `<button class="btn${s.state==='ok'?'':' primary'}" data-sr="check">Provjeri vezu</button><button class="btn" data-sr="setup">Postavi pristup</button><button class="btn danger" data-sr="revoke">Ukloni pristup</button>`
+                    : `<button class="btn primary" data-sr="setup">Postavi pristup</button>`;
+  $('#sr-card').innerHTML=`
+    <h3>Seerr <span class="pill ${cls}">${esc(lbl)}</span></h3>
+    <div class="kv">
+      <span>Računalo</span><span>${esc(s.host||'–')}${s.port&&s.port!=22?':'+esc(s.port):''}${r.host?` <span class="sub">(${esc(r.host)})</span>`:''}</span>
+      ${r.mode?`<span>Seerr</span><span>${r.mode==='docker'?`Docker kontejner <b>${esc(r.container)}</b>`:`${esc(r.dir)}${r.unit?` <span class="sub">(${esc(r.unit)}.service)</span>`:''}`}${r.version?' · v'+esc(r.version):''}</span>
+      <span>Prilagodba</span><span>${r.patched?'<span class="pill ok">aktivna</span>':'<span class="pill">nije u Seerru</span>'}</span>`:''}
+      ${s.host?`<span>Dopuštena IP</span><span class="${ipd?'diff':''}">${esc(s.ip||'–')}${ipd?` ≠ trenutna ${esc(s.current_ip)}`:''}</span>`:''}
+      ${s.url?`<span>Adresa</span><span><a class="nvp-link" href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.url)}</a></span>`:''}
+      ${s.applied?`<span>Primijenjeno</span><span>${new Date(s.applied.at).toLocaleString('hr-HR')}</span>`:''}
+    </div>${notes.join('')}
+    <div class="toolbar" style="margin-top:12px;margin-bottom:0">${btns}</div>`;
+  // logotipi
+  $$('.sr-logo').forEach(c=>{
+    const w=c.dataset.w, has=s.logos[w];
+    const t = w==='login' ? ['Na prijavi','Veliki logotip iznad obrasca (i na stranicama za lozinku i postavljanje)'] : ['U izborniku','Logotip lijevo gore nakon prijave'+(has?'':' - ako ga ne dodaš, koristi se onaj s prijave')];
+    const src = has ? `/api/seerr/logo?w=${w}&t=${Date.now()}` : (w==='nav' && s.logos.login ? `/api/seerr/logo?w=login&t=${Date.now()}` : '');
+    c.innerHTML=`<h3 style="margin-bottom:2px">${t[0]}</h3><div class="sub">${t[1]}</div>
+      <div class="lp">${src?`<img src="${src}" alt="">`:'<span class="sub">izvorni Seerr logotip</span>'}</div>
+      <div class="toolbar" style="margin:0"><label class="btn" style="cursor:pointer;color:var(--text)">${has?'Zamijeni…':'Dodaj logotip…'}<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" data-srlogo="${w}" style="display:none"></label>
+      ${has?`<button class="btn" data-srdel="${w}">Ukloni</button>`:''}</div>`;
+  });
+  // opcije
+  if(!$('#sr-hide').dataset.done){
+    $('#sr-hide').innerHTML=Object.entries(s.hide).map(([k,l])=>`<label class="lg-sw"><input type="checkbox" data-srh="${k}"><span>${esc(l)}</span></label>`).join('');
+    $('#sr-hide').dataset.done='1';
+  }
+  $$('#sr-hide [data-srh]').forEach(i=>i.checked=!!s.opts[i.dataset.srh]);
+  if(document.activeElement!==$('#sr-css')) $('#sr-css').value=s.opts.css||'';
+  if(s.opts.css) $('.sr-css').open=true;
+  $('#sr-auto').checked=!!s.opts.auto;
+  const ok=s.state==='ok';
+  $('#sr-apply').disabled=!ok; $('#sr-restart').disabled=!ok; $('#sr-remove').disabled=!(ok && (r.patched || s.applied));
+  $('#sr-state').innerHTML = !ok ? (s.host?'':'Prvo postavi pristup Seerru.') : srDirty() ? '<span class="pill warn">ima promjena koje nisu primijenjene</span>' : (s.applied && r.patched ? '<span class="pill ok">Seerr je ažuran</span>' : '');
+  srPreview();
+}
+function srPreview(){
+  const s=SR; if(!s) return;
+  const o=s.opts, x=k=>o[k]?' x':'';
+  const logo = s.logos.login ? `<img src="/api/seerr/logo?w=login&t=${Date.now()}" alt="">` : '<b style="font-size:30px;color:#fff;letter-spacing:-1px">◉ seerr</b>';
+  $('#sr-prev').innerHTML=`<span class="lang${x('lang')}">文A</span><div class="pl">${logo}</div>
+    <div class="pf"><i class="t${x('title')}">Login with Jellyfin</i><i>Username</i><i>Password</i><i class="a${x('forgot')}">Forgot Password?</i>
+      <i class="b">Sign In</i><i class="g${x('quick')}">Quick Connect</i><i class="d${x('other')}">— Or sign in with —</i><i class="g${x('other')}">◉ Seerr</i></div>`;
+}
+async function srSave(o){ try{ SR=await api('/api/seerr/options',o); renderSr(); }catch(e){ toast(e.message,true); } }
+$('#sr-hide').addEventListener('change',e=>{ const i=e.target.closest('[data-srh]'); if(i) srSave({[i.dataset.srh]:i.checked}); });
+$('#sr-auto').onchange=e=>srSave({auto:e.target.checked});
+let SR_CT=null; $('#sr-css').oninput=()=>{ clearTimeout(SR_CT); SR_CT=setTimeout(()=>srSave({css:$('#sr-css').value}),700); };
+$('#tab-seerr').addEventListener('change', async e=>{
+  const f=e.target.closest('[data-srlogo]'); if(!f||!f.files.length) return;
+  const file=f.files[0];
+  if(file.size>2*1024*1024){ f.value=''; return toast('Slika je veća od 2 MB',true); }
+  const data=await new Promise((ok,no)=>{ const rd=new FileReader(); rd.onload=()=>ok(rd.result); rd.onerror=()=>no(rd.error); rd.readAsDataURL(file); });
+  try{ SR=await api('/api/seerr/logo',{which:f.dataset.srlogo, data}); renderSr(); toast('Logotip spremljen - klikni „Primijeni na Seerr”'); }catch(err){ toast(err.message,true); }
+});
+$('#tab-seerr').addEventListener('click', async e=>{
+  const d=e.target.closest('[data-srdel]');
+  if(d){ try{ SR=await api('/api/seerr/logo',{which:d.dataset.srdel, data:null}); renderSr(); }catch(err){ toast(err.message,true); } return; }
+  const c=e.target.closest('[data-copy]');
+  if(c){ const t=$('#'+c.dataset.copy).textContent; try{ await navigator.clipboard.writeText(t); toast('Kopirano'); }catch(err){ prompt('Kopiraj:',t); } return; }
+  const b=e.target.closest('[data-sr]'); if(!b) return;
+  const a=b.dataset.sr;
+  if(a==='check'){ b.disabled=true; b.textContent='Provjeravam…'; await loadSr(true); }
+  if(a==='setup'){ SR_FORM=!SR_FORM; srSetupForm(); }
+  if(a==='revoke'){
+    if(!confirm('Ukloniti JellyCleanov pristup računalu sa Seerrom?\n\nKljuč se briše iz authorized_keys i u JellyCleanu. Prilagodba u Seerru ostaje dok je ne ukloniš (prvo klikni „Ukloni prilagodbu” ako je želiš maknuti).')) return;
+    try{ const r=await api('/api/seerr/revoke',{});
+      if(r.remote_removed) toast('Pristup uklonjen');
+      else alert('Ključ je obrisan u JellyCleanu, ali do računala sa Seerrom se nije moglo doći'+(r.error?` (${r.error})`:'')+'.\n\nNa njemu ga ukloni ručno:\n'+(r.manual||''));
+    }catch(err){ toast(err.message,true); }
+    SR_FORM=false; loadSr(false);
+  }
+});
+function srSetupForm(){
+  const el=$('#sr-setup'); if(!el) return;
+  el.style.display=SR_FORM?'':'none';
+  if(!SR_FORM){ el.innerHTML=''; return; }
+  const s=SR||{};
+  el.innerHTML=`<div><h3>Postavi pristup</h3>
+    <p class="sub" style="margin:0">Upiši računalo na kojem radi Seerr: LXC sa Seerrom (npr. <code>/opt/seerr</code>) ili Docker host sa Seerr kontejnerom.</p>
+    <div class="sr-form"><span>Računalo</span><input id="srd-host" value="${esc(s.host||'')}" placeholder="192.168.8.30">
+      <span>SSH port</span><input id="srd-port" type="number" value="${esc(s.port||22)}" style="max-width:100px">
+      <span>Adresa Seerra</span><input id="srd-url" value="${esc(s.url||'')}" placeholder="http://192.168.8.30:5055 (nije obavezno)"></div>
+    <button class="btn primary" id="srd-go">Napravi naredbu</button>
+    <div id="srd-res"></div></div>`;
+  $('#srd-go').onclick=async()=>{
+    const b=$('#srd-go'); b.disabled=true; b.textContent='Pripremam…';
+    let r; try{ r=await api('/api/seerr/setup',{host:$('#srd-host').value.trim(), port:$('#srd-port').value, url:$('#srd-url').value.trim()}); }
+    catch(err){ $('#srd-res').innerHTML=`<div class="note warn" style="margin-top:10px">${esc(err.message)}</div>`; b.disabled=false; b.textContent='Napravi naredbu'; return; }
+    b.disabled=false; b.textContent='Napravi novu naredbu';
+    $('#srd-res').innerHTML=`
+      <p>Na računalu <b>${esc(r.host)}</b> u shellu, kao root (Proxmox → kontejner → <i>Console</i>), pokreni:</p>
+      <div class="svb-cmd"><code id="srd-c1">${esc(r.command)}</code><button class="btn" data-copy="srd-c1">Kopiraj</button></div>
+      <p class="sub">Naredba prvo provjeri SHA256 skripte, pa je tek onda pokrene. Kraća varijanta bez provjere:</p>
+      <div class="svb-cmd"><code id="srd-c2">${esc(r.simple)}</code><button class="btn" data-copy="srd-c2">Kopiraj</button></div>
+      <p class="sub">Ključ će biti dopušten samo s adrese <b>${esc(r.ip)}</b>. Poveznica vrijedi ${r.expires_min} min.
+        <a class="nvp-link" href="${esc(r.url)}" target="_blank" rel="noopener">Pogledaj skriptu</a></p>
+      <button class="btn primary" id="srd-test">Pokrenuo sam - provjeri vezu</button>`;
+    $('#srd-test').onclick=async()=>{ const t=$('#srd-test'); t.disabled=true; t.textContent='Provjeravam…'; 
+      await loadSr(true);
+      if(SR.state==='ok'){ SR_FORM=false; srSetupForm(); toast('Veza sa Seerrom radi'); }
+      else { t.disabled=false; t.textContent='Pokrenuo sam - provjeri vezu'; toast(SR.message||'Veza još ne radi - je li naredba završila s „Gotovo”?',true); }
+    };
+    loadSr(false);
+  };
+}
+async function srAct(path, btn, label, msg){
+  btn.disabled=true; const old=btn.textContent; btn.textContent=label;
+  try{ const r=await api(path,{});
+    toast(msg(r)); if(r.warning) toast(r.warning,true);
+  }catch(e){ toast(e.message,true); }
+  btn.textContent=old; await loadSr(true);
+}
+$('#sr-apply').onclick=e=>srAct('/api/seerr/apply',e.target,'Primjenjujem…',r=>r.restarted?'Primijenjeno, Seerr je restartan (pričekaj desetak sekundi)':'Primijenjeno - osvježi Seerr u pregledniku');
+$('#sr-restart').onclick=e=>srAct('/api/seerr/restart',e.target,'Restartam…',()=>'Seerr je restartan');
+$('#sr-remove').onclick=e=>{ if(!confirm('Ukloniti prilagodbu iz Seerra? Vraća se izvorni logotip i prijava, a Seerr se restarta.')) return; srAct('/api/seerr/remove',e.target,'Uklanjam…',()=>'Prilagodba je uklonjena'); };
 </script>
 </body>
 </html>

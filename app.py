@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.9.2"
+APP_VERSION = "2.10.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -4651,6 +4651,477 @@ PVE = PveAccess()
 
 
 # --------------------------------------------------------------------------
+# Alati → Seerr: vlastiti logotip i pojednostavljena prijava
+# Na računalu sa Seerrom radi jellyclean-seerr-agent (forced command u
+# authorized_keys roota); JellyClean mu šalje samo CSS i slike.
+# --------------------------------------------------------------------------
+
+SEERR_AGENT_SRC = os.path.join(PVE_SRC_DIR, "jellyclean-seerr-agent.sh")
+SEERR_TOKENS = {}   # token -> istek
+SEERR_LOGO_MAX = 2 * 1024 * 1024
+SEERR_LOGO_EXT = ("png", "jpg", "jpeg", "webp", "gif", "svg")
+# što se skriva na prijavi; selektori su provjereni na Seerru 3.5
+SEERR_HIDE = {
+    "lang": ("Izbor jezika (gore desno)",
+             'body:has(form[data-form-type="login"]) div.absolute.right-4.top-4'),
+    "title": ("Naslov iznad obrasca („Login with Jellyfin”)",
+              'form[data-form-type="login"] h2'),
+    "forgot": ("Poveznica „Zaboravljena lozinka”",
+               'form[data-form-type="login"] a'),
+    "quick": ("Gumb Quick Connect",
+              '.button-container > div > div.mt-4'),
+    "other": ("Ostali načini prijave („Or sign in with”, Seerr/Plex račun)",
+              '.button-container ~ *'),
+}
+
+
+class SeerrError(SSHError):
+    def __init__(self, msg, kind="error"):
+        super().__init__(msg)
+        self.kind = kind
+
+
+class SeerrTool:
+    TOKEN_MIN = 30
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.last = None
+
+    # ------------------------------------------------------------ stanje ---
+    def _dir(self):
+        d = os.path.join(_GCFG["data_dir"], "seerr")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return d
+
+    def _file(self):
+        return os.path.join(_GCFG["data_dir"], "seerr.json")
+
+    def load(self):
+        try:
+            with open(self._file(), encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = {}
+        if not isinstance(st, dict):
+            st = {}
+        o = st.setdefault("opts", {})
+        for k in SEERR_HIDE:
+            o.setdefault(k, True)
+        o.setdefault("css", "")
+        o.setdefault("auto", True)
+        st.setdefault("logos", {})
+        return st
+
+    def save(self, st):
+        tmp = self._file() + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self._file())
+
+    def _inst(self, st):
+        if not re.fullmatch(r"[a-f0-9]{8}", st.get("inst") or ""):
+            st["inst"] = secrets.token_hex(4)
+        return st["inst"]
+
+    def key_file(self):
+        d = os.path.join(_GCFG["data_dir"], "ssh")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return os.path.join(d, "seerr")
+
+    def _ensure_key(self, inst):
+        key = self.key_file()
+        if not os.path.exists(key):
+            r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"jellyclean-seerr {inst}", "-f", key],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise SeerrError("SSH ključ se ne može napraviti: " + (r.stderr or "").strip()[:200])
+        os.chmod(key, 0o600)
+        with open(key + ".pub", encoding="utf-8") as f:
+            pub = f.read().split()
+        return " ".join(pub[:2] + [f"jellyclean-seerr {inst}"])
+
+    def logo_path(self, which):
+        st = self.load()
+        ext = st["logos"].get(which)
+        if which not in ("login", "nav") or ext not in SEERR_LOGO_EXT:
+            return None, None
+        p = os.path.join(self._dir(), f"logo-{which}.{ext}")
+        return (p, ext) if os.path.exists(p) else (None, None)
+
+    # ----------------------------------------------------------- sadržaj ---
+    @staticmethod
+    def build_css(opts, logos):
+        out = ["/* JellyClean: prilagodba Seerra */"]
+        sel = [SEERR_HIDE[k][1] for k in SEERR_HIDE if opts.get(k)]
+        if sel:
+            out.append(",\n".join(sel) + " { display: none !important; }")
+        if opts.get("title"):
+            out.append('form[data-form-type="login"] { padding-top: 4px; }')
+        if logos:
+            out.append('img[alt="Logo"] { object-fit: contain !important; }')
+        css = (opts.get("css") or "").strip()
+        if css:
+            out.append("/* vlastiti CSS */\n" + css)
+        return "\n".join(out) + "\n"
+
+    def payload(self, st):
+        """Datoteke za agenta (FILE ime / base64 / END) i oznaka verzije sadržaja."""
+        files = {"style.css": self.build_css(st["opts"], st["logos"]).encode()}
+        for w in ("login", "nav"):
+            p, ext = self.logo_path(w)
+            if p:
+                with open(p, "rb") as f:
+                    files[f"logo-{w}.{ext}"] = f.read()
+        h = hashlib.sha256()
+        for k in sorted(files):
+            h.update(k.encode() + b"\0" + files[k] + b"\0")
+        rev = h.hexdigest()[:16]
+        files["rev"] = rev.encode()
+        parts = []
+        for k, v in files.items():
+            b = base64.encodebytes(v).decode()
+            parts.append(f"FILE {k}\n{b}END\n")
+        return "".join(parts), rev
+
+    # --------------------------------------------------------------- SSH ---
+    def _call(self, st, act, stdin=None, timeout=90):
+        host, port = st.get("host"), str(st.get("port") or 22)
+        if not host:
+            raise SeerrError("Pristup Seerru nije postavljen", "none")
+        key = self.key_file()
+        if not os.path.exists(key):
+            raise SeerrError("SSH ključ za Seerr ne postoji - klikni 'Postavi pristup'", "key_missing")
+        sd = os.path.dirname(key)
+        cmd = ["ssh", "-p", port, "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+               "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new",
+               "-o", f"UserKnownHostsFile={os.path.join(sd, 'seerr_known_hosts')}", "-o", "LogLevel=ERROR",
+               f"root@{host}", act]
+        try:
+            p = subprocess.run(cmd, input=stdin or "", capture_output=True, text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise SeerrError("Naredba 'ssh' nije instalirana (apt install openssh-client)")
+        except subprocess.TimeoutExpired:
+            raise SeerrError("Računalo sa Seerrom nije odgovorilo na vrijeme", "unreachable")
+        err = (p.stderr or "").strip()
+        if p.returncode == 255:
+            low = err.lower()
+            if "permission denied" in low:
+                cur = PveAccess.local_ip(host, port)
+                if cur and st.get("ip") and cur != st["ip"]:
+                    raise SeerrError(f"IP adresa JellyCleana se promijenila ({st['ip']} → {cur}) pa računalo sa Seerrom "
+                                     "više ne prihvaća ključ. Klikni 'Postavi pristup' i pokreni novu naredbu.", "ip_changed")
+                raise SeerrError("Računalo sa Seerrom ne prihvaća ključ JellyCleana. Klikni 'Postavi pristup' i pokreni naredbu ondje.", "auth")
+            if "host key verification failed" in low or "identification has changed" in low:
+                raise SeerrError("Host ključ računala sa Seerrom se promijenio (reinstalacija?). Klikni 'Postavi pristup'.", "hostkey")
+            raise SeerrError(f"Ne mogu se spojiti na {host}:{port}: {err[:200] or 'nepoznata greška'}", "unreachable")
+        out = (p.stdout or "").strip().splitlines()
+        try:
+            res = json.loads(out[-1]) if out else {}
+        except ValueError:
+            raise SeerrError("Agent je vratio neočekivan odgovor: " + (out[-1] if out else err)[:200], "agent")
+        if not res.get("ok"):
+            raise SeerrError(res.get("error") or "agent je javio grešku", "agent")
+        return res
+
+    # ------------------------------------------------------------ provjera ---
+    def status(self, check=True):
+        with self.lock:
+            st = self.load()
+            bundled = _src_version(SEERR_AGENT_SRC, r"^AGENT_VERSION=(\d+)")
+            res = {"host": st.get("host"), "port": st.get("port") or 22, "url": st.get("url") or "",
+                   "ip": st.get("ip"), "setup_at": st.get("setup_at"),
+                   "state": "none" if not st.get("host") else ("pending" if not st.get("verified") else "unchecked"),
+                   "message": None, "remote": None, "bundled": bundled, "outdated": False,
+                   "opts": st["opts"], "hide": {k: v[0] for k, v in SEERR_HIDE.items()},
+                   "logos": {w: bool(self.logo_path(w)[0]) for w in ("login", "nav")},
+                   "applied": st.get("applied"), "current_rev": self.payload(st)[1],
+                   "current_ip": PveAccess.local_ip(st["host"], st.get("port") or 22) if st.get("host") else None,
+                   "checked": now_iso()}
+            if not bundled:
+                res["state"], res["message"] = "error", f"U instalaciji JellyCleana nedostaje {SEERR_AGENT_SRC} - nadogradi JellyClean."
+            elif not check and st.get("host") and self.last and self.last.get("host") == st.get("host") \
+                    and self.last.get("state") not in ("none", "pending", "unchecked"):
+                # bez SSH-a: zadnje poznato stanje (npr. nakon spremanja opcija)
+                for k in ("state", "message", "remote", "outdated"):
+                    res[k] = self.last.get(k)
+            elif check and st.get("host"):
+                try:
+                    r = self._call(st, "status", timeout=30)
+                    res["remote"] = r
+                    res["state"] = "ok"
+                    res["outdated"] = str(r.get("agent")) != str(bundled)
+                    if not st.get("verified"):
+                        st["verified"] = now_iso()
+                        self.save(st)
+                except SeerrError as e:
+                    if not st.get("verified") and e.kind in ("auth", "ip_changed", "key_missing"):
+                        res["state"] = "pending"
+                    else:
+                        res["state"], res["message"] = e.kind, str(e)
+            self.last = res
+            return res
+
+    # ------------------------------------------------------ postavljanje ---
+    def setup(self, host, port, url, http_host):
+        host = (host or "").strip()
+        if not _PVE_HOST_RE.match(host):
+            raise SeerrError("Upiši IP adresu ili ime računala na kojem radi Seerr")
+        try:
+            port = int(port or 22)
+            assert 0 < port < 65536
+        except (ValueError, AssertionError):
+            raise SeerrError("Neispravan SSH port")
+        url = (url or "").strip()
+        if url and not re.match(r"^https?://[^\s\"'<>]+$", url):
+            raise SeerrError("Adresa Seerra mora počinjati s http:// ili https://")
+        if not os.path.exists(SEERR_AGENT_SRC):
+            raise SeerrError(f"U instalaciji JellyCleana nedostaje {SEERR_AGENT_SRC} - nadogradi JellyClean.")
+        ip = PveAccess.local_ip(host, port)
+        if not ip:
+            raise SeerrError(f"Ne mogu odrediti adresu s koje JellyClean dolazi do {host} (je li adresa ispravna?)")
+        with self.lock:
+            st = self.load()
+            inst = self._inst(st)
+            self._ensure_key(inst)
+            if st.get("host") != host:
+                st.pop("verified", None)
+                st.pop("applied", None)
+            subprocess.run(["ssh-keygen", "-R", host, "-f", os.path.join(os.path.dirname(self.key_file()), "seerr_known_hosts")],
+                           capture_output=True)
+            st.update(host=host, port=port, url=url, ip=ip, setup_at=now_iso())
+            self.save(st)
+            now = time.time()
+            for t, exp in list(SEERR_TOKENS.items()):
+                if exp < now:
+                    SEERR_TOKENS.pop(t, None)
+            tok = secrets.token_urlsafe(18)
+            SEERR_TOKENS[tok] = now + self.TOKEN_MIN * 60
+        script = self.setup_script()
+        sha = hashlib.sha256(script.encode()).hexdigest()
+        surl = f"http://{http_host}/api/seerr/setup.sh?t={tok}"
+        tmpf = "/tmp/jellyclean-seerr.sh"
+        return {"url": surl, "sha256": sha, "ip": ip, "host": host, "expires_min": self.TOKEN_MIN,
+                "command": f"curl -fsSL '{surl}' -o {tmpf} && echo '{sha}  {tmpf}' | sha256sum -c --quiet && bash {tmpf}; rm -f {tmpf}",
+                "simple": f"curl -fsSL '{surl}' | bash"}
+
+    def script_for_token(self, tok):
+        exp = SEERR_TOKENS.get(tok or "")
+        if not exp or exp < time.time():
+            return None
+        return self.setup_script()
+
+    def setup_script(self):
+        st = self.load()
+        inst = self._inst(st)
+        pub = self._ensure_key(inst)
+        with open(SEERR_AGENT_SRC, encoding="utf-8") as f:
+            agent = f.read()
+        if re.search(r"^JC_AGENT_EOF$", agent, re.M):
+            raise SeerrError("skripta sadrži graničnik heredoca")
+        q = shlex.quote
+        return f"""#!/bin/bash
+# JellyClean {APP_VERSION} - pristup Seerru (logotip i izgled prijave)
+# Pokreni kao root na računalu na kojem radi Seerr (LXC sa Seerrom ili Docker host).
+#  • instalira /usr/local/sbin/jellyclean-seerr-agent
+#  • u authorized_keys roota upisuje ključ JellyCleana koji smije pokrenuti SAMO agenta i samo s {st.get('ip')}
+set -euo pipefail
+INST={q(inst)}; FROM={q(st.get('ip') or '')}
+PUB={q(pub)}
+AGENT=/usr/local/sbin/jellyclean-seerr-agent
+say() {{ printf '\\033[1;36m==>\\033[0m %s\\n' "$*"; }}
+die() {{ printf '\\033[1;31mGREŠKA:\\033[0m %s\\n' "$*" >&2; exit 1; }}
+[ "$(id -u)" = 0 ] || die "pokreni kao root"
+[ -n "$FROM" ] || die "nedostaje IP adresa JellyCleana"
+if [ -f /etc/jellyclean.env ] || [ -d /opt/jellyclean ]; then
+  die "ovo je računalo na kojem radi JellyClean ($(hostname)). Naredbu pokreni na računalu sa Seerrom."
+fi
+
+say "1/3 Agent"
+umask 022
+cat > "$AGENT.new" <<'JC_AGENT_EOF'
+{agent.rstrip(chr(10))}
+JC_AGENT_EOF
+bash -n "$AGENT.new" || {{ rm -f "$AGENT.new"; die "preuzeti agent nije ispravan"; }}
+chown root:root "$AGENT.new"; chmod 755 "$AGENT.new"; mv -f "$AGENT.new" "$AGENT"
+echo "    agent v$(sed -n 's/^AGENT_VERSION=//p' "$AGENT")"
+
+say "2/3 Ključ JellyCleana: samo s $FROM, samo agent"
+install -d -m 700 /root/.ssh
+[ -e /root/.ssh/authorized_keys ] || {{ touch /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys; }}
+AK=$(readlink -f /root/.ssh/authorized_keys)
+T=$(mktemp)
+grep -vF " jellyclean-seerr $INST" "$AK" > "$T" || true
+printf 'from="%s",command="%s %s",restrict %s\\n' "$FROM" "$AGENT" "$INST" "$PUB" >> "$T"
+cat "$T" > "$AK"; rm -f "$T"
+
+say "3/3 Provjera"
+command -v sshd >/dev/null 2>&1 || [ -x /usr/sbin/sshd ] || echo "UPOZORENJE: SSH poslužitelj (openssh-server) nije instaliran - apt install openssh-server" >&2
+if ! /usr/sbin/sshd -T 2>/dev/null | grep -qiE '^permitrootlogin (yes|prohibit-password|without-password)'; then
+  echo "UPOZORENJE: sshd možda ne dopušta prijavu roota ključem (PermitRootLogin)" >&2
+fi
+OUT=$(SSH_ORIGINAL_COMMAND=status "$AGENT" "$INST" 2>&1 || true)
+case $OUT in
+  *'"ok":true'*) echo "    Seerr: $(printf '%s' "$OUT" | sed -n 's/.*"dir":"\\([^"]*\\)".*"version":"\\([^"]*\\)".*/\\1 (v\\2)/p')"
+                 printf '%s' "$OUT" | grep -q '"mode":"docker"' && echo "    Docker kontejner: $(printf '%s' "$OUT" | sed -n 's/.*"container":"\\([^"]*\\)".*/\\1/p')" ;;
+  *) echo "UPOZORENJE: $OUT" >&2 ;;
+esac
+echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
+"""
+
+    # ----------------------------------------------------------- postavke ---
+    def set_opts(self, body):
+        with self.lock:
+            st = self.load()
+            o = st["opts"]
+            for k in SEERR_HIDE:
+                if k in body:
+                    o[k] = bool(body[k])
+            if "auto" in body:
+                o["auto"] = bool(body["auto"])
+            if "css" in body:
+                css = str(body.get("css") or "")
+                if len(css) > 20000:
+                    raise SeerrError("Vlastiti CSS je predug (najviše 20.000 znakova)")
+                o["css"] = css
+            if "url" in body:
+                url = str(body.get("url") or "").strip()
+                if url and not re.match(r"^https?://[^\s\"'<>]+$", url):
+                    raise SeerrError("Adresa Seerra mora počinjati s http:// ili https://")
+                st["url"] = url
+            self.save(st)
+        return self.status(check=False)
+
+    @staticmethod
+    def _sniff(data):
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "png"
+        if data.startswith(b"\xff\xd8\xff"):
+            return "jpg"
+        if data[:6] in (b"GIF87a", b"GIF89a"):
+            return "gif"
+        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            return "webp"
+        head = data[:4096].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+        if (head.startswith(b"<svg") or head.startswith(b"<?xml")) and b"<svg" in data[:65536].lower():
+            return "svg"
+        return None
+
+    def set_logo(self, which, data_url):
+        if which not in ("login", "nav"):
+            raise SeerrError("nepoznat logotip")
+        with self.lock:
+            st = self.load()
+            for ext in SEERR_LOGO_EXT:
+                try:
+                    os.remove(os.path.join(self._dir(), f"logo-{which}.{ext}"))
+                except OSError:
+                    pass
+            st["logos"].pop(which, None)
+            if data_url:
+                m = re.match(r"^data:[^;,]*;base64,(.*)$", data_url, re.S)
+                if not m:
+                    raise SeerrError("neispravna slika")
+                try:
+                    data = base64.b64decode(m.group(1), validate=False)
+                except (ValueError, TypeError):
+                    raise SeerrError("neispravna slika")
+                if len(data) > SEERR_LOGO_MAX:
+                    raise SeerrError("Slika je veća od 2 MB")
+                ext = self._sniff(data)
+                if not ext:
+                    raise SeerrError("Podržani su PNG, JPG, WebP, GIF i SVG")
+                if ext == "svg" and re.search(rb"<script|\son[a-z]+\s*=|javascript:", data, re.I):
+                    raise SeerrError("SVG sadrži skripte - spremi ga bez njih ili koristi PNG")
+                p = os.path.join(self._dir(), f"logo-{which}.{ext}")
+                with open(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                    f.write(data)
+                st["logos"][which] = ext
+            self.save(st)
+        return self.status(check=False)
+
+    # ---------------------------------------------------------- radnje ---
+    def apply(self, reason="ručno"):
+        with self.lock:
+            st = self.load()
+            data, rev = self.payload(st)
+            r = self._call(st, "apply", stdin=data, timeout=180)
+            st = self.load()
+            st["applied"] = {"rev": rev, "at": now_iso(), "seerr": r.get("version"), "dir": r.get("dir"),
+                             "mode": r.get("mode"), "container": r.get("container")}
+            self.save(st)
+        log(f"Seerr: prilagodba primijenjena ({reason}) na {st.get('host')} - {r.get('mode')} {r.get('container') or r.get('dir')}, "
+            f"Seerr {r.get('version')}" + (", Seerr restartan" if r.get("restarted") else "") +
+            (f"; UPOZORENJE: {r['warning']}" if r.get("warning") else ""))
+        return r
+
+    def remove(self):
+        with self.lock:
+            st = self.load()
+            r = self._call(st, "remove", timeout=120)
+            st = self.load()
+            st.pop("applied", None)
+            self.save(st)
+        log(f"Seerr: prilagodba uklonjena s {st.get('host')}" + (f"; UPOZORENJE: {r['warning']}" if r.get("warning") else ""))
+        return r
+
+    def restart(self):
+        with self.lock:
+            return self._call(self.load(), "restart", timeout=120)
+
+    def revoke(self):
+        with self.lock:
+            st = self.load()
+            remote, err = False, None
+            if st.get("host") and os.path.exists(self.key_file()):
+                try:
+                    self._call(st, "revoke", timeout=30)
+                    remote = True
+                except SeerrError as e:
+                    err = str(e)
+            for ext in ("", ".pub"):
+                try:
+                    os.remove(self.key_file() + ext)
+                except OSError:
+                    pass
+            inst = st.get("inst")
+            for k in ("host", "port", "ip", "verified", "applied", "setup_at"):
+                st.pop(k, None)
+            self.save(st)
+            self.last = None
+        return {"ok": True, "remote_removed": remote, "error": err,
+                "manual": None if remote or not inst else
+                f"sed -i '/ jellyclean-seerr {inst}$/d' /root/.ssh/authorized_keys"}
+
+    def auto_check(self):
+        """Iz rasporeda: nakon ažuriranja Seerra (redak u dist/index.js nestaje) vrati prilagodbu."""
+        st = self.load()
+        if not (st["opts"].get("auto") and st.get("applied") and st.get("verified")):
+            return
+        try:
+            r = self._call(st, "status", timeout=30)
+        except SeerrError as e:
+            dbg(f"Seerr: provjera nije uspjela - {e}")
+            return
+        want = (st.get("applied") or {}).get("rev")
+        why = None
+        if not r.get("patched"):
+            why = "Seerr je ažuriran ili ponovno napravljen"
+        elif r.get("rev") != want:
+            why = "datoteke prilagodbe ne odgovaraju"
+        elif str(r.get("inject_installed")) != str(r.get("inject")):
+            why = "nova verzija agenta"
+        if why:
+            try:
+                self.apply(reason=f"automatski: {why}")
+            except SeerrError as e:
+                log(f"Seerr: automatsko vraćanje prilagodbe nije uspjelo - {e}")
+
+
+SEERR = SeerrTool()
+
+
+# --------------------------------------------------------------------------
 # Sigurnosne kopije Jellyfina (kartica Backup)
 #
 #  • PUNI backup (SSH): baza, postavke, korisnici, pluginovi i STATISTIKA GLEDANJA
@@ -5814,9 +6285,13 @@ def scheduler():
     last_scan = time.time()
     last_purge = 0
     last_pve = 0
+    last_seerr = 0
     while True:
         time.sleep(60)
         try:
+            if time.time() - last_seerr > 900:
+                last_seerr = time.time()
+                SEERR.auto_check()
             if time.time() - last_pve > 1800 and PVE.load().get("active"):
                 last_pve = time.time()
                 r = PVE.status(check=True)
@@ -6251,6 +6726,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, "echo 'JellyClean: poveznica je istekla ili nije ispravna - napravi novu u sučelju (Migracija)' >&2; exit 1\n",
                                   "text/x-shellscript; charset=utf-8")
             return self._send(200, script, "text/x-shellscript; charset=utf-8")
+        if u.path == "/api/seerr/setup.sh":
+            t = (urllib.parse.parse_qs(u.query).get("t") or [""])[0]
+            try:
+                script = SEERR.script_for_token(t)
+            except (SeerrError, OSError):
+                script = None
+            if not script:
+                return self._send(403, "echo 'JellyClean: poveznica je istekla ili nije ispravna - napravi novu u sučelju (Alati → Seerr)' >&2; exit 1\n",
+                                  "text/x-shellscript; charset=utf-8")
+            return self._send(200, script, "text/x-shellscript; charset=utf-8")
         if u.path == "/api/servers/bootstrap.sh":
             t = (urllib.parse.parse_qs(u.query).get("t") or [""])[0]
             ent = BOOT_TOKENS.get(t)
@@ -6333,6 +6818,17 @@ class Handler(BaseHTTPRequestHandler):
                     pass
                 self.close_connection = True
                 return
+            if u.path == "/api/seerr":
+                return self._send(200, SEERR.status(check=q.get("check", "1") != "0"))
+            if u.path == "/api/seerr/logo":
+                p, ext = SEERR.logo_path(q.get("w") or "")
+                if not p:
+                    return self._send(404, {"error": "Nema logotipa"})
+                with open(p, "rb") as f:
+                    data = f.read()
+                mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
+                        "gif": "image/gif", "svg": "image/svg+xml"}[ext]
+                return self._send(200, data, mime, [("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")])
             if u.path == "/api/pve":
                 return self._send(200, PVE.status(check=q.get("check", "1") != "0"))
             if u.path == "/api/pve/migrate":
@@ -6611,6 +7107,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, BK.cancel())
             if u.path == "/api/backup/prevs/clean":
                 return self._send(200, BK.prevs_clean())
+            if u.path == "/api/seerr/setup":
+                host = self.headers.get("Host") or f"{CFG['bind']}:{CFG['port']}"
+                return self._send(200, SEERR.setup(body.get("host"), body.get("port"), body.get("url"), host))
+            if u.path == "/api/seerr/options":
+                return self._send(200, SEERR.set_opts(body))
+            if u.path == "/api/seerr/logo":
+                return self._send(200, SEERR.set_logo(body.get("which"), body.get("data")))
+            if u.path == "/api/seerr/apply":
+                return self._send(200, SEERR.apply())
+            if u.path == "/api/seerr/remove":
+                return self._send(200, SEERR.remove())
+            if u.path == "/api/seerr/restart":
+                return self._send(200, SEERR.restart())
+            if u.path == "/api/seerr/revoke":
+                return self._send(200, SEERR.revoke())
             if u.path == "/api/pve/setup":
                 host = self.headers.get("Host") or f"{CFG['bind']}:{CFG['port']}"
                 return self._send(200, PVE.setup(body.get("host"), body.get("port"), host))
