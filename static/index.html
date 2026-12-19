@@ -220,6 +220,7 @@ header{gap:12px}
 .jb-pv .bd i.s{background:#00a4dc;color:#fff;text-align:center;font-weight:600}
 .jb-pv .bd i.c{background:#303030;color:#ddd;text-align:center;font-weight:600}
 .jb-pv .bd i.x{display:none}
+.jb-pv .hd.x{visibility:hidden}
 .jb-jf{font:700 17px system-ui;color:#fff;letter-spacing:-.3px}
 .jb-jf:before{content:'△ ';color:#a95ce0}
 .sr-opts{display:grid;gap:8px}
@@ -2756,7 +2757,7 @@ function jbPreview(){
   const b=jbLogoUrl('banner')||jbLogoUrl('icon'), ic=jbLogoUrl('icon')||jbLogoUrl('banner'), o=s.opts, x=k=>o[k]?' x':'';
   const name=esc((s.server||{}).name||'Jellyfin');
   $('#jb-prev').innerHTML=`<div class="jb-pv"><div class="lt">Prijava</div>
-      <div class="hd">${b?`<div class="bn" style="background-image:url('${b}')"></div>`:'<span class="jb-jf">Jellyfin</span>'}</div>
+      <div class="hd${x('header')}">${b?`<div class="bn" style="background-image:url('${b}')"></div>`:'<span class="jb-jf">Jellyfin</span>'}</div>
       <div class="bd"><b>Please sign in</b><i>User</i><i>Password</i><i class="s">Sign In</i><i class="c${x('quick')}">Use Quick Connect</i><i class="c${x('forgot')}">Forgot Password</i><i class="c${x('server')}">Change Server</i></div></div>
     <div class="jb-pv"><div class="lt">Nakon prijave (novi izgled i nadzorna ploča)</div>
       <div class="hd"><span class="sv">${ic?`<span class="ic" style="background-image:url('${ic}')"></span>`:'<span style="color:#a95ce0">△</span>'}${name}</span><span class="r">♥ Favorites</span></div></div>`;

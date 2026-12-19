@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.11.0"
+APP_VERSION = "2.11.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -5137,6 +5137,8 @@ JFB_LOGO_MAX = 300 * 1024
 JFB_MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
             "gif": "image/gif", "svg": "image/svg+xml"}
 JFB_HIDE = {
+    "header": ("Logotip i naziv lijevo gore (cijelo zaglavlje na prijavi)",
+               "body:has(#loginPage:not(.hide)) .skinHeader", False),
     "forgot": ("Gumb „Forgot Password” (zaboravljena lozinka)", ".btnForgotPassword", True),
     "quick": ("Gumb „Use Quick Connect”", ".btnQuick", False),
     "server": ("Gumb „Change Server” (vidi se u aplikacijama)", ".btnSelectServer", False),
