@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.10.0"
+APP_VERSION = "2.11.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -5122,6 +5122,248 @@ SEERR = SeerrTool()
 
 
 # --------------------------------------------------------------------------
+# Alati → Jellyfin izgled: vlastiti logotip i skrivanje gumba na prijavi
+# Sve ide kroz Jellyfinov "Custom CSS" (Branding) preko API-ja. JellyClean
+# upravlja samo svojim blokom između oznaka; ostatak CSS-a ostaje kakav jest.
+# Logotipi se ugrađuju kao data: URI, pa rade i izvan kućne mreže i u
+# aplikacijama (Android, Jellyfin Media Player) koje koriste web sučelje.
+# Selektori su provjereni na Jellyfinu 10.11.
+# --------------------------------------------------------------------------
+
+JFB_BEGIN = "/* JELLYCLEAN-BRANDING-BEGIN: ovaj dio uređuje JellyClean (Alati → Jellyfin izgled), ne mijenjaj ga ručno */"
+JFB_END = "/* JELLYCLEAN-BRANDING-END */"
+JFB_RE = re.compile(r"\s*/\* JELLYCLEAN-BRANDING-BEGIN.*?/\* JELLYCLEAN-BRANDING-END \*/\s*", re.S)
+JFB_LOGO_MAX = 300 * 1024
+JFB_MIME = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
+            "gif": "image/gif", "svg": "image/svg+xml"}
+JFB_HIDE = {
+    "forgot": ("Gumb „Forgot Password” (zaboravljena lozinka)", ".btnForgotPassword", True),
+    "quick": ("Gumb „Use Quick Connect”", ".btnQuick", False),
+    "server": ("Gumb „Change Server” (vidi se u aplikacijama)", ".btnSelectServer", False),
+}
+# pravila koja skrivaju ili mijenjaju Jellyfinov logotip, a sudaraju se s našima
+JFB_CONFLICT = re.compile(r"icon-transparent|pageTitleWith(Default)?Logo|banner-(light|dark)", re.I)
+
+
+class JfBrandError(ValueError):
+    pass
+
+
+class JfBrand:
+    def __init__(self):
+        self.lock = threading.RLock()
+
+    def _dir(self):
+        d = os.path.join(_GCFG["data_dir"], "jfbrand")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return d
+
+    def _file(self):
+        return os.path.join(_GCFG["data_dir"], "jfbrand.json")
+
+    def load(self):
+        try:
+            with open(self._file(), encoding="utf-8") as f:
+                st = json.load(f)
+        except (OSError, ValueError):
+            st = {}
+        if not isinstance(st, dict):
+            st = {}
+        o = st.setdefault("opts", {})
+        for k, v in JFB_HIDE.items():
+            o.setdefault(k, v[2])
+        o.setdefault("css", "")
+        st.setdefault("logos", {})
+        return st
+
+    def save(self, st):
+        tmp = self._file() + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(st, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, self._file())
+
+    def logo_path(self, which, st=None):
+        st = st or self.load()
+        ext = st["logos"].get(which)
+        if which not in ("banner", "icon") or ext not in JFB_MIME:
+            return None, None
+        p = os.path.join(self._dir(), f"logo-{which}.{ext}")
+        return (p, ext) if os.path.exists(p) else (None, None)
+
+    def _data_uri(self, which, st):
+        p, ext = self.logo_path(which, st)
+        if not p:
+            return None
+        with open(p, "rb") as f:
+            return f"data:{JFB_MIME[ext]};base64," + base64.b64encode(f.read()).decode()
+
+    # ----------------------------------------------------------- sadržaj ---
+    def build_block(self, st=None):
+        st = st or self.load()
+        o = st["opts"]
+        banner = self._data_uri("banner", st)
+        icon = self._data_uri("icon", st)
+        banner, icon = banner or icon, icon or banner
+        out = [JFB_BEGIN]
+        if banner:
+            out.append("/* logotip u zaglavlju (prijava i stranice u klasičnom izgledu) */\n"
+                       f'.pageTitleWithDefaultLogo {{ background-image: url("{banner}") !important; }}')
+        if icon:
+            # slika ostaje (i link na početnu s nazivom servera), samo se umjesto nje iscrta naša
+            out.append("/* ikona uz naziv servera (novi izgled, nadzorna ploča, izbornik, čuvar zaslona) */\n"
+                       f'.layout-tv .pageTitleWithDefaultLogo {{ background-image: url("{icon}") !important; }}\n'
+                       'img[src*="icon-transparent"] { object-position: -99999px -99999px !important; '
+                       f'background: url("{icon}") center / contain no-repeat !important; }}')
+        sel = [JFB_HIDE[k][1] for k in JFB_HIDE if o.get(k)]
+        if sel:
+            out.append("/* prijava */\n" + ",\n".join(sel) + " { display: none !important; }")
+        css = (o.get("css") or "").strip()
+        if css:
+            out.append("/* vlastiti CSS iz JellyCleana */\n" + css.replace("JELLYCLEAN-BRANDING", "JELLYCLEAN_BRANDING"))
+        out.append(JFB_END)
+        return "\n".join(out)
+
+    @staticmethod
+    def split(custom_css):
+        """(CSS izvan JellyCleanova bloka, JellyCleanov blok ili None)"""
+        css = custom_css or ""
+        m = JFB_RE.search(css)
+        if not m:
+            return css.strip(), None
+        other = (css[:m.start()].rstrip() + "\n\n" + css[m.end():].lstrip()).strip()
+        return other, m.group(0).strip()
+
+    def _get(self):
+        if not JF.enabled():
+            raise JfBrandError("Jellyfin API nije podešen (kartica Serveri)")
+        try:
+            b = JF.req("GET", "/System/Configuration/branding", timeout=20)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise JfBrandError("Jellyfin ne dopušta čitanje brandinga - API ključ mora biti administratorski")
+            raise JfBrandError(f"Jellyfin je vratio HTTP {e.code}")
+        except Exception as e:
+            raise JfBrandError(f"Jellyfin nije dostupan: {e}")
+        return b if isinstance(b, dict) else {}
+
+    def _put(self, b):
+        try:
+            JF.req("POST", "/System/Configuration/branding", body=b, timeout=30)
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise JfBrandError("Jellyfin ne dopušta spremanje brandinga - API ključ mora biti administratorski")
+            raise JfBrandError(f"Jellyfin je vratio HTTP {e.code}")
+        except Exception as e:
+            raise JfBrandError(f"Jellyfin nije dostupan: {e}")
+
+    def status(self):
+        st = self.load()
+        res = {"opts": st["opts"], "logos": st["logos"], "hide": {k: v[0] for k, v in JFB_HIDE.items()},
+               "max": JFB_LOGO_MAX, "server": None, "state": "ok"}
+        try:
+            b = self._get()
+        except JfBrandError as e:
+            res.update(state="error", message=str(e))
+            return res
+        other, block = self.split(b.get("CustomCss"))
+        want = self.build_block(st)
+        res.update(other_css=other, applied=block is not None, current=block == want,
+                   conflict=bool(JFB_CONFLICT.search(other)),
+                   size=len(b.get("CustomCss") or ""))
+        try:
+            info = JF.req("GET", "/System/Info", timeout=10) or {}
+            res["server"] = {"name": info.get("ServerName"), "version": info.get("Version")}
+        except Exception:
+            pass
+        return res
+
+    def set_opts(self, body):
+        with self.lock:
+            st = self.load()
+            o = st["opts"]
+            for k in JFB_HIDE:
+                if k in body:
+                    o[k] = bool(body[k])
+            if "css" in body:
+                css = str(body.get("css") or "")
+                if len(css) > 20000:
+                    raise JfBrandError("Vlastiti CSS je predug (najviše 20.000 znakova)")
+                o["css"] = css
+            self.save(st)
+        return self.status()
+
+    def set_logo(self, which, data_url):
+        if which not in ("banner", "icon"):
+            raise JfBrandError("nepoznat logotip")
+        with self.lock:
+            st = self.load()
+            data = ext = None
+            if data_url:
+                m = re.match(r"^data:[^;,]*;base64,(.*)$", data_url, re.S)
+                if not m:
+                    raise JfBrandError("neispravna slika")
+                try:
+                    data = base64.b64decode(m.group(1), validate=False)
+                except (ValueError, TypeError):
+                    raise JfBrandError("neispravna slika")
+                if len(data) > JFB_LOGO_MAX:
+                    raise JfBrandError(f"Slika ima {len(data) // 1024} KB, a najviše može {JFB_LOGO_MAX // 1024} KB "
+                                       "(ugrađuje se u Jellyfinov CSS koji svaki klijent učitava). Smanji je ili koristi SVG.")
+                ext = SeerrTool._sniff(data)
+                if not ext:
+                    raise JfBrandError("Podržani su PNG, JPG, WebP, GIF i SVG")
+                if ext == "svg" and re.search(rb"<script|\son[a-z]+\s*=|javascript:", data, re.I):
+                    raise JfBrandError("SVG sadrži skripte - spremi ga bez njih ili koristi PNG")
+            for e in JFB_MIME:
+                try:
+                    os.remove(os.path.join(self._dir(), f"logo-{which}.{e}"))
+                except OSError:
+                    pass
+            st["logos"].pop(which, None)
+            if data:
+                p = os.path.join(self._dir(), f"logo-{which}.{ext}")
+                with open(os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+                    f.write(data)
+                st["logos"][which] = ext
+            self.save(st)
+        return self.status()
+
+    # ---------------------------------------------------------- radnje ---
+    def apply(self, other_css=None):
+        """Upiše JellyCleanov blok u Jellyfinov Custom CSS. other_css (ako je zadan) zamjenjuje
+        CSS izvan bloka - tako korisnik u JellyCleanu može maknuti stara pravila za logotip."""
+        with self.lock:
+            st = self.load()
+            b = self._get()
+            other, _ = self.split(b.get("CustomCss"))
+            if other_css is not None:
+                other = str(other_css)
+                if len(other) > 100000:
+                    raise JfBrandError("Ostali CSS je predug")
+                other, _ = self.split(other)
+            block = self.build_block(st)
+            b["CustomCss"] = (other.rstrip() + "\n\n" + block) if other.strip() else block
+            self._put(b)
+        log(f"Jellyfin izgled: prilagodba primijenjena na server {cur_server().name} "
+            f"(logotipi: {', '.join(sorted(st['logos'])) or 'izvorni'}; skriveno: "
+            f"{', '.join(k for k in JFB_HIDE if st['opts'].get(k)) or 'ništa'})")
+        return self.status()
+
+    def remove(self):
+        with self.lock:
+            b = self._get()
+            other, block = self.split(b.get("CustomCss"))
+            if block is not None:
+                b["CustomCss"] = other
+                self._put(b)
+        log(f"Jellyfin izgled: prilagodba uklonjena sa servera {cur_server().name}")
+        return self.status()
+
+
+JFB = JfBrand()
+
+
+# --------------------------------------------------------------------------
 # Sigurnosne kopije Jellyfina (kartica Backup)
 #
 #  • PUNI backup (SSH): baza, postavke, korisnici, pluginovi i STATISTIKA GLEDANJA
@@ -6829,6 +7071,15 @@ class Handler(BaseHTTPRequestHandler):
                 mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp",
                         "gif": "image/gif", "svg": "image/svg+xml"}[ext]
                 return self._send(200, data, mime, [("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")])
+            if u.path == "/api/jfbrand":
+                return self._send(200, JFB.status())
+            if u.path == "/api/jfbrand/logo":
+                p, ext = JFB.logo_path(q.get("w") or "")
+                if not p:
+                    return self._send(404, {"error": "Nema logotipa"})
+                with open(p, "rb") as f:
+                    data = f.read()
+                return self._send(200, data, JFB_MIME[ext], [("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")])
             if u.path == "/api/pve":
                 return self._send(200, PVE.status(check=q.get("check", "1") != "0"))
             if u.path == "/api/pve/migrate":
@@ -7107,6 +7358,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, BK.cancel())
             if u.path == "/api/backup/prevs/clean":
                 return self._send(200, BK.prevs_clean())
+            if u.path == "/api/jfbrand/options":
+                return self._send(200, JFB.set_opts(body))
+            if u.path == "/api/jfbrand/logo":
+                return self._send(200, JFB.set_logo(body.get("which"), body.get("data")))
+            if u.path == "/api/jfbrand/apply":
+                return self._send(200, JFB.apply(body.get("other_css")))
+            if u.path == "/api/jfbrand/remove":
+                return self._send(200, JFB.remove())
             if u.path == "/api/seerr/setup":
                 host = self.headers.get("Host") or f"{CFG['bind']}:{CFG['port']}"
                 return self._send(200, SEERR.setup(body.get("host"), body.get("port"), body.get("url"), host))

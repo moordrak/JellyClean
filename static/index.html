@@ -207,6 +207,21 @@ header{gap:12px}
 @media(max-width:640px){.sr-logos{grid-template-columns:1fr}}
 .sr-logo .lp{height:110px;border-radius:8px;background:#111827;border:1px dashed var(--line);display:flex;align-items:center;justify-content:center;margin:8px 0 10px;overflow:hidden}
 .sr-logo .lp img{max-width:92%;max-height:96px;object-fit:contain}
+.jb-pv{border-radius:10px;overflow:hidden;border:1px solid var(--line);background:#101010;color:#ddd;font-family:'Noto Sans',system-ui,sans-serif;margin-bottom:10px}
+.jb-pv .hd{display:flex;align-items:center;gap:10px;height:42px;padding:0 12px;background:#0a0a0a}
+.jb-pv .hd .bn{height:26px;width:150px;background:center left/contain no-repeat}
+.jb-pv .hd .sv{display:flex;align-items:center;gap:7px;font-size:14px;font-weight:600;color:#fff}
+.jb-pv .hd .ic{width:20px;height:20px;background:center/contain no-repeat}
+.jb-pv .hd .r{margin-left:auto;color:#888;font-size:12px}
+.jb-pv .lt{font-size:11px;color:#777;padding:6px 12px 0}
+.jb-pv .bd{padding:10px 40px 14px;display:flex;flex-direction:column;gap:6px}
+.jb-pv .bd b{text-align:center;font-weight:400;font-size:16px;margin-bottom:2px}
+.jb-pv .bd i{font-style:normal;font-size:11px;padding:6px 8px;border-radius:4px;background:#2a2a2a;color:#aaa}
+.jb-pv .bd i.s{background:#00a4dc;color:#fff;text-align:center;font-weight:600}
+.jb-pv .bd i.c{background:#303030;color:#ddd;text-align:center;font-weight:600}
+.jb-pv .bd i.x{display:none}
+.jb-jf{font:700 17px system-ui;color:#fff;letter-spacing:-.3px}
+.jb-jf:before{content:'△ ';color:#a95ce0}
 .sr-opts{display:grid;gap:8px}
 .sr-css{margin-top:12px}.sr-css summary{cursor:pointer;color:var(--muted);font-size:13px}
 .sr-css textarea{width:100%;margin-top:8px;font-family:var(--mono);font-size:12.5px;background:rgba(0,0,0,.3);color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px;box-sizing:border-box}
@@ -380,6 +395,7 @@ a.btn{text-decoration:none;display:inline-block}
     <button data-tab="servers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>Serveri</span></button>
     <button data-tab="logs" title="Dnevnik rada JellyCleana"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6M9 9h2"/></svg><span>Dnevnik</span></button>
     <div class="nav-h">Alati</div>
+    <button data-tab="jfbrand" title="Vlastiti logotip u Jellyfinu i skrivanje gumba na prijavi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="1.5"/><circle cx="17.5" cy="10.5" r="1.5"/><circle cx="8.5" cy="7.5" r="1.5"/><circle cx="6.5" cy="12.5" r="1.5"/><path d="M12 2a10 10 0 0 0 0 20c1.1 0 2-.9 2-2 0-.5-.2-1-.5-1.3-.3-.4-.5-.8-.5-1.3 0-1.1.9-2 2-2h2.4A5.6 5.6 0 0 0 22 9.8C22 5.5 17.5 2 12 2z"/></svg><span>Jellyfin izgled</span></button>
     <button data-tab="seerr" title="Vlastiti logotip i jednostavna prijava na Seerru"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0 5 5L13 18a2.8 2.8 0 0 1-4-4z"/><path d="M9 14l-5.3 5.3a1 1 0 0 0 0 1.4l-.1-.1a1 1 0 0 0 1.4 0L10.3 15"/></svg><span>Seerr</span></button>
   </nav>
 </aside>
@@ -630,6 +646,47 @@ a.btn{text-decoration:none;display:inline-block}
         <button class="btn" id="sr-restart" disabled>Restartaj Seerr</button>
         <button class="btn danger" id="sr-remove" disabled>Ukloni prilagodbu</button>
         <span id="sr-state" class="sub"></span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ALATI: JELLYFIN IZGLED -->
+<section class="tab" id="tab-jfbrand">
+  <div class="tab-head"><h2>Jellyfin izgled</h2><p>Vlastiti logotip umjesto Jellyfinovog i čišća prijava, preko Jellyfinovog Custom CSS-a</p></div>
+  <div class="sr-grid">
+    <div>
+      <div class="section"><h2>Server</h2><div class="card pve-card" id="jb-card"><div class="sub">Provjeravam…</div></div></div>
+      <div class="section" style="margin-top:18px"><h2>Pregled</h2><div id="jb-prev"></div></div>
+      <div class="note" style="margin-top:12px">Logotip se ne skriva nego <b>zamjenjuje</b>: naziv servera i link na početnu ostaju gdje jesu.
+        JellyClean u Jellyfinov Custom CSS (Nadzorna ploča → Branding) upisuje samo svoj blok između oznaka <code>JELLYCLEAN-BRANDING</code>; ostatak CSS-a ne dira.
+        Slike se ugrađuju u CSS, pa rade i izvan kućne mreže i u aplikacijama koje koriste Jellyfinovo web sučelje (Android, Jellyfin Media Player). Ikonu kartice u pregledniku (favicon) CSS ne može promijeniti, a Jellyfinova <b>nadzorna ploča</b> (samo za administratore) namjerno ne učitava Custom CSS, pa ondje ostaje Jellyfinov logotip. Ako se promjena ne vidi, osvježi stranicu s Ctrl+F5 i provjeri da u Postavke → Prikaz nije uključeno „Onemogući CSS sa servera”.</div>
+    </div>
+    <div>
+      <div class="section"><h2>Logotip</h2>
+        <div class="sr-logos">
+          <div class="card sr-logo jb-logo" data-w="banner"></div>
+          <div class="card sr-logo jb-logo" data-w="icon"></div>
+        </div>
+      </div>
+      <div class="section" style="margin-top:18px"><h2>Prijava</h2>
+        <div class="card"><p class="sub" style="margin:0 0 10px">Ukloni s Jellyfinove prijave:</p>
+          <div id="jb-hide" class="sr-opts"></div>
+          <details class="sr-css" id="jb-css-d"><summary>Vlastiti CSS (napredno)</summary>
+            <textarea id="jb-css" rows="5" spellcheck="false" placeholder="npr. .loginDisclaimer { font-size: 1.2em; }"></textarea>
+          </details>
+        </div>
+      </div>
+      <div class="section" style="margin-top:18px;display:none" id="jb-other-s"><h2>Ostali CSS u Jellyfinu</h2>
+        <div class="card"><div id="jb-other-n"></div>
+          <textarea id="jb-other" rows="6" spellcheck="false" style="width:100%;box-sizing:border-box"></textarea>
+          <div class="toolbar" style="margin:8px 0 0"><button class="btn" id="jb-clean">Makni stara pravila za logotip</button><span class="sub">Promjene ovdje spremaju se tek s „Primijeni na Jellyfin”.</span></div>
+        </div>
+      </div>
+      <div class="toolbar" style="margin-top:14px">
+        <button class="btn primary" id="jb-apply" disabled>Primijeni na Jellyfin</button>
+        <button class="btn danger" id="jb-remove" disabled>Ukloni prilagodbu</button>
+        <span id="jb-state" class="sub"></span>
       </div>
     </div>
   </div>
@@ -892,7 +949,7 @@ $$('#nav button').forEach(b=>b.onclick=()=>{
   try{ b.scrollIntoView({block:'nearest',inline:'nearest'}); }catch(e){}
 });
 function refreshCurrent(){
-  ({overview:renderOverview, browse:()=>loadDir(browsePath), files:loadFiles, jellyfin:loadJf, junk:loadJunk, trash:loadTrash, jfconfig:()=>loadJc(false), paths:loadPc, enctest:()=>{ loadEt(); loadNvp(); gmStart(); }, servers:loadSv, logs:loadLogs, backup:loadBk, migrate:()=>loadPve(true), seerr:()=>loadSr(true)}[current]||(()=>{}))();
+  ({overview:renderOverview, browse:()=>loadDir(browsePath), files:loadFiles, jellyfin:loadJf, junk:loadJunk, trash:loadTrash, jfconfig:()=>loadJc(false), paths:loadPc, enctest:()=>{ loadEt(); loadNvp(); gmStart(); }, servers:loadSv, logs:loadLogs, backup:loadBk, migrate:()=>loadPve(true), seerr:()=>loadSr(true), jfbrand:loadJb}[current]||(()=>{}))();
 }
 
 // ---------------- pregled ----------------
@@ -2647,6 +2704,92 @@ async function srAct(path, btn, label, msg){
 $('#sr-apply').onclick=e=>srAct('/api/seerr/apply',e.target,'Primjenjujem…',r=>r.restarted?'Primijenjeno, Seerr je restartan (pričekaj desetak sekundi)':'Primijenjeno - osvježi Seerr u pregledniku');
 $('#sr-restart').onclick=e=>srAct('/api/seerr/restart',e.target,'Restartam…',()=>'Seerr je restartan');
 $('#sr-remove').onclick=e=>{ if(!confirm('Ukloniti prilagodbu iz Seerra? Vraća se izvorni logotip i prijava, a Seerr se restarta.')) return; srAct('/api/seerr/remove',e.target,'Uklanjam…',()=>'Prilagodba je uklonjena'); };
+
+// ---------------- alati: jellyfin izgled ----------------
+let JB=null, JB_OTHER=null;
+async function loadJb(){
+  try{ JB=await api('/api/jfbrand'); }catch(e){ JB={state:'error', message:e.message, opts:{}, logos:{}, hide:{}}; }
+  JB_OTHER=null; renderJb();
+}
+function jbLogoUrl(w){ return JB.logos[w] ? `/api/jfbrand/logo?w=${w}&t=${JB_T}` : ''; }
+let JB_T=Date.now();
+function renderJb(){
+  const s=JB; if(!s) return;
+  const ok=s.state==='ok';
+  const pill = !ok ? '<span class="pill bad">nedostupan</span>' : s.applied ? (s.current?'<span class="pill ok">prilagodba aktivna</span>':'<span class="pill warn">ima promjena koje nisu primijenjene</span>') : '<span class="pill">izvorni izgled</span>';
+  $('#jb-card').innerHTML = ok ? `<h3>${esc((s.server||{}).name||'Jellyfin')} ${pill}</h3>
+    <div class="kv">${s.server&&s.server.version?`<span>Verzija</span><span>${esc(s.server.version)}</span>`:''}
+      <span>Custom CSS</span><span>${(s.size/1024).toFixed(1)} KB</span></div>`
+    : `<h3>Jellyfin ${pill}</h3><div class="note warn" style="margin:8px 0 0">${esc(s.message||'greška')}</div>`;
+  $$('.jb-logo').forEach(c=>{
+    const w=c.dataset.w, has=s.logos[w];
+    const t = w==='banner' ? ['U zaglavlju','Široki logotip lijevo gore: na prijavi i na stranicama u klasičnom izgledu (umjesto natpisa „Jellyfin”)'+(has||!s.logos.icon?'':' - sad se koristi ikona')]
+                           : ['Ikona','Mala, po mogućnosti kvadratna: uz naziv servera (novi izgled), na nadzornoj ploči i u čuvaru zaslona'+(has||!s.logos.banner?'':' - sad se koristi logotip iz zaglavlja')];
+    const src = jbLogoUrl(w) || jbLogoUrl(w==='banner'?'icon':'banner');
+    c.innerHTML=`<h3 style="margin-bottom:2px">${t[0]}</h3><div class="sub">${t[1]}</div>
+      <div class="lp">${src?`<img src="${src}" alt="" style="${has?'':'opacity:.45'}">`:'<span class="sub">izvorni Jellyfin logotip</span>'}</div>
+      <div class="toolbar" style="margin:0"><label class="btn" style="cursor:pointer;color:var(--text)">${has?'Zamijeni…':'Dodaj logotip…'}<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.svg" data-jblogo="${w}" style="display:none"></label>
+      ${has?`<button class="btn" data-jbdel="${w}">Ukloni</button>`:''}</div>`;
+  });
+  if(!$('#jb-hide').dataset.done && Object.keys(s.hide).length){
+    $('#jb-hide').innerHTML=Object.entries(s.hide).map(([k,l])=>`<label class="lg-sw"><input type="checkbox" data-jbh="${k}"><span>${esc(l)}</span></label>`).join('');
+    $('#jb-hide').dataset.done='1';
+  }
+  $$('#jb-hide [data-jbh]').forEach(i=>i.checked=!!s.opts[i.dataset.jbh]);
+  if(document.activeElement!==$('#jb-css')) $('#jb-css').value=s.opts.css||'';
+  if(s.opts.css) $('#jb-css-d').open=true;
+  // ostali CSS (izvan našeg bloka)
+  const oth = JB_OTHER!==null ? JB_OTHER : (s.other_css||'');
+  $('#jb-other-s').style.display = ok && (oth || s.conflict) ? '' : 'none';
+  if(document.activeElement!==$('#jb-other')) $('#jb-other').value=oth;
+  const conflict = /icon-transparent|pageTitleWith(Default)?Logo|banner-(light|dark)/i.test(oth);
+  $('#jb-other-n').innerHTML = conflict
+    ? '<div class="note warn" style="margin:0 0 8px">Ovaj CSS već skriva ili mijenja Jellyfinov logotip (npr. pravilo koje skriva cijeli gumb s nazivom servera). Klikni <b>Makni stara pravila za logotip</b> pa <b>Primijeni na Jellyfin</b>, inače se novi logotip neće vidjeti.</div>'
+    : '<p class="sub" style="margin:0 0 8px">CSS koji je već bio u Jellyfinu. JellyClean ga ostavlja kakav jest.</p>';
+  $('#jb-clean').style.display = conflict ? '' : 'none';
+  $('#jb-apply').disabled=!ok; $('#jb-remove').disabled=!(ok && s.applied);
+  $('#jb-state').innerHTML = !ok ? '' : (JB_OTHER!==null && JB_OTHER!==(s.other_css||'')) ? '<span class="pill warn">ostali CSS je promijenjen</span>' : '';
+  jbPreview();
+}
+function jbPreview(){
+  const s=JB; if(!s) return;
+  const b=jbLogoUrl('banner')||jbLogoUrl('icon'), ic=jbLogoUrl('icon')||jbLogoUrl('banner'), o=s.opts, x=k=>o[k]?' x':'';
+  const name=esc((s.server||{}).name||'Jellyfin');
+  $('#jb-prev').innerHTML=`<div class="jb-pv"><div class="lt">Prijava</div>
+      <div class="hd">${b?`<div class="bn" style="background-image:url('${b}')"></div>`:'<span class="jb-jf">Jellyfin</span>'}</div>
+      <div class="bd"><b>Please sign in</b><i>User</i><i>Password</i><i class="s">Sign In</i><i class="c${x('quick')}">Use Quick Connect</i><i class="c${x('forgot')}">Forgot Password</i><i class="c${x('server')}">Change Server</i></div></div>
+    <div class="jb-pv"><div class="lt">Nakon prijave (novi izgled i nadzorna ploča)</div>
+      <div class="hd"><span class="sv">${ic?`<span class="ic" style="background-image:url('${ic}')"></span>`:'<span style="color:#a95ce0">△</span>'}${name}</span><span class="r">♥ Favorites</span></div></div>`;
+}
+async function jbSave(o){ try{ JB=await api('/api/jfbrand/options',o); renderJb(); }catch(e){ toast(e.message,true); } }
+$('#jb-hide').addEventListener('change',e=>{ const i=e.target.closest('[data-jbh]'); if(i) jbSave({[i.dataset.jbh]:i.checked}); });
+let JB_CT=null; $('#jb-css').oninput=()=>{ clearTimeout(JB_CT); JB_CT=setTimeout(()=>jbSave({css:$('#jb-css').value}),700); };
+$('#jb-other').oninput=()=>{ JB_OTHER=$('#jb-other').value; $('#jb-state').innerHTML='<span class="pill warn">ostali CSS je promijenjen</span>'; };
+$('#jb-clean').onclick=()=>{
+  const v=$('#jb-other').value.replace(/[^{}]*(icon-transparent|pageTitleWith(Default)?Logo|banner-(light|dark))[^{}]*\{[^}]*\}\s*/gi,'').trim();
+  JB_OTHER=v; renderJb(); toast('Stara pravila su maknuta - klikni „Primijeni na Jellyfin”');
+};
+$('#tab-jfbrand').addEventListener('change', async e=>{
+  const f=e.target.closest('[data-jblogo]'); if(!f||!f.files.length) return;
+  const file=f.files[0];
+  if(file.size>JB.max){ f.value=''; return toast(`Slika je veća od ${Math.round(JB.max/1024)} KB - smanji je ili koristi SVG`,true); }
+  const data=await new Promise((ok,no)=>{ const rd=new FileReader(); rd.onload=()=>ok(rd.result); rd.onerror=()=>no(rd.error); rd.readAsDataURL(file); });
+  try{ JB=await api('/api/jfbrand/logo',{which:f.dataset.jblogo, data}); JB_T=Date.now(); renderJb(); toast('Logotip spremljen - klikni „Primijeni na Jellyfin”'); }catch(err){ toast(err.message,true); }
+});
+$('#tab-jfbrand').addEventListener('click', async e=>{
+  const d=e.target.closest('[data-jbdel]');
+  if(d){ try{ JB=await api('/api/jfbrand/logo',{which:d.dataset.jbdel, data:null}); JB_T=Date.now(); renderJb(); }catch(err){ toast(err.message,true); } }
+});
+$('#jb-apply').onclick=async e=>{
+  const btn=e.target; btn.disabled=true; btn.textContent='Primjenjujem…';
+  try{ JB=await api('/api/jfbrand/apply', JB_OTHER!==null?{other_css:JB_OTHER}:{}); JB_OTHER=null; toast('Primijenjeno - osvježi Jellyfin u pregledniku (Ctrl+F5)'); }catch(err){ toast(err.message,true); }
+  btn.textContent='Primijeni na Jellyfin'; renderJb();
+};
+$('#jb-remove').onclick=async e=>{
+  if(!confirm('Ukloniti JellyCleanovu prilagodbu iz Jellyfina? Vraća se Jellyfinov logotip i gumbi na prijavi. Ostali CSS ostaje.')) return;
+  try{ JB=await api('/api/jfbrand/remove',{}); JB_OTHER=null; toast('Prilagodba je uklonjena'); }catch(err){ toast(err.message,true); }
+  renderJb();
+};
 </script>
 </body>
 </html>
