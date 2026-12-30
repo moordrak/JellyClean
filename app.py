@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.11.1"
+APP_VERSION = "2.12.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -361,7 +361,7 @@ def map_jf_path(p):
     for jf, local in CFG["path_map"]:
         if p == jf or p.startswith(jf + "/"):
             return local + p[len(jf):]
-    return p
+    return ONLINE.map_jf(p, CFG["path_map"])
 
 
 def file_size(path):
@@ -809,6 +809,8 @@ def trash_restore(path):
             dest = os.path.join(root, rel[1])
             if os.path.lexists(dest):
                 raise DeleteError(f"Na originalnoj lokaciji već postoji: {dest}")
+            if ONLINE.has_copy(dest):
+                raise DeleteError("Već je na online pohrani - vrati ga u sekciji Online Storage (inače bi bio dvaput)")
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             shutil.move(rp, dest)
             _cleanup_empty_parents(os.path.dirname(rp), tdir)
@@ -861,6 +863,157 @@ def trash_empty(path=None, older_than_days=None):
 # --------------------------------------------------------------------------
 
 
+class JfDb:
+    """DATA_DIR/jellyfin.db: zadnje pročitani popis iz Jellyfina i oznake gledanja po korisniku.
+    Nakon pokretanja popis je odmah tu, a u bazu se upisuje samo ono što se promijenilo.
+    Sve se može ponovno pročitati iz Jellyfina, pa oštećena baza ne može ništa pokvariti."""
+    KEEP = 7   # dnevnih kopija
+    ITEM = ("id", "type", "name", "year", "series", "series_id", "season", "episode", "path", "size", "added", "on_disk")
+    SCHEMA = f"""
+        CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+        CREATE TABLE IF NOT EXISTS items ({", ".join(c + (" TEXT PRIMARY KEY" if c == "id" else "") for c in ITEM)});
+        CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT, sig TEXT, read_at REAL);
+        CREATE TABLE IF NOT EXISTS marks (user TEXT, item TEXT, played INTEGER, started INTEGER, count INTEGER,
+                                          last TEXT, PRIMARY KEY (user, item)) WITHOUT ROWID;
+    """
+
+    def __init__(self, data_dir):
+        self.file = os.path.join(data_dir, "jellyfin.db")
+        self.dir = os.path.join(data_dir, "jellyfin-db-backup")
+        self.checked = False
+
+    def _connect(self):
+        import sqlite3
+        if not os.path.exists(self.file):
+            os.close(os.open(self.file, os.O_WRONLY | os.O_CREAT, 0o600))
+        c = sqlite3.connect(self.file, timeout=30)
+        try:
+            if not self.checked and c.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("provjera baze nije prošla")
+            c.executescript(self.SCHEMA)
+            c.execute("SELECT %s FROM items LIMIT 1" % ", ".join(self.ITEM))
+            c.execute("SELECT user, item, played, started, count, last FROM marks LIMIT 1")
+        except BaseException:
+            c.close()
+            raise
+        self.checked = True
+        return c
+
+    def backups(self):
+        try:
+            return sorted((os.path.join(self.dir, n) for n in os.listdir(self.dir)
+                           if re.fullmatch(r"jellyfin-\d{4}-\d\d-\d\d\.db", n)), reverse=True)
+        except OSError:
+            return []
+
+    def _drop(self):
+        for x in ("", "-journal", "-wal", "-shm"):
+            try:
+                os.unlink(self.file + x)
+            except FileNotFoundError:
+                pass
+
+    def open(self):
+        """Otvori bazu; oštećenu zamijeni zadnjom ispravnom kopijom, a ako takve nema, praznom."""
+        import sqlite3
+        try:
+            return self._connect()
+        except sqlite3.OperationalError as e:
+            if "no such column" not in str(e):   # zaključana baza ili pun disk nisu oštećenje
+                raise
+            log("Baza popisa je iz druge verzije, slažem novu:", e)
+        except sqlite3.DatabaseError as e:
+            log("Baza popisa je oštećena:", e)
+            for b in self.backups():
+                self._drop()
+                self.checked = False
+                try:
+                    shutil.copyfile(b, self.file)
+                    os.chmod(self.file, 0o600)
+                    c = self._connect()
+                    log("Baza popisa vraćena iz kopije", os.path.basename(b))
+                    return c
+                except sqlite3.DatabaseError as e2:
+                    log(f"Kopija {os.path.basename(b)} nije ispravna:", e2)
+        self._drop()
+        self.checked = False
+        return self._connect()
+
+    def backup(self):
+        """Jedna kopija dnevno, zadnjih KEEP ostaje."""
+        import sqlite3
+        dst = os.path.join(self.dir, f"jellyfin-{datetime.now():%Y-%m-%d}.db")
+        if os.path.exists(dst):
+            return False
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        tmp = dst + ".tmp"
+        os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+        c, d = self.open(), sqlite3.connect(tmp)
+        try:
+            c.backup(d)
+            ok = d.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            d.close()
+            c.close()
+        if not ok:
+            os.unlink(tmp)
+            raise RuntimeError("kopija nije ispravna")
+        os.replace(tmp, dst)
+        for old in self.backups()[self.KEEP:]:
+            os.unlink(old)
+        log(f"Baza popisa: napravljena dnevna kopija {os.path.basename(dst)}")
+        return True
+
+    def read(self, url):
+        """(meta, items {id: red}, users {id: (name, sig, read_at)}, marks {user: {item: red}}); prazno ako je baza za drugi server."""
+        c = self.open()
+        try:
+            meta = dict(c.execute("SELECT k, v FROM meta"))
+            if meta.get("url") != url:
+                return {}, {}, {}, {}
+            items = {r[0]: r for r in c.execute("SELECT %s FROM items" % ", ".join(self.ITEM))}
+            users = {r[0]: r[1:] for r in c.execute("SELECT id, name, sig, read_at FROM users")}
+            marks = {u: {} for u in users}
+            for r in c.execute("SELECT user, item, played, started, count, last FROM marks"):
+                if r[0] in marks:
+                    marks[r[0]][r[1]] = r[2:]
+            return meta, items, users, marks
+        finally:
+            c.close()
+
+    def write(self, url, old, items, users, marks, meta):
+        """Upiši samo razliku prema `old` (ono što je vratio read). Vraća broj promijenjenih redova."""
+        c = self.open()
+        try:
+            with c:
+                if dict(c.execute("SELECT k, v FROM meta")).get("url") != url:
+                    for t in ("items", "users", "marks"):
+                        c.execute(f"DELETE FROM {t}")
+                _, oi, ou, om = old
+                new = [r for i, r in items.items() if oi.get(i) != r]
+                gone = [(i,) for i in oi if i not in items]
+                c.executemany("INSERT OR REPLACE INTO items VALUES (%s)" % ",".join("?" * len(self.ITEM)), new)
+                c.executemany("DELETE FROM items WHERE id=?", gone)
+                n = len(new) + len(gone)
+                for u in ou:
+                    if u not in users:
+                        c.execute("DELETE FROM users WHERE id=?", (u,))
+                        c.execute("DELETE FROM marks WHERE user=?", (u,))
+                for u, r in users.items():
+                    if ou.get(u) != r:
+                        c.execute("INSERT OR REPLACE INTO users VALUES (?,?,?,?)", (u, *r))
+                    o, m = om.get(u, {}), marks[u]
+                    ch = [(u, i, *v) for i, v in m.items() if o.get(i) != v]
+                    rm = [(u, i) for i in o if i not in m]
+                    c.executemany("INSERT OR REPLACE INTO marks VALUES (?,?,?,?,?,?)", ch)
+                    c.executemany("DELETE FROM marks WHERE user=? AND item=?", rm)
+                    n += len(ch) + len(rm)
+                c.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [(k, str(v)) for k, v in dict(meta, url=url).items()])
+            return n
+        finally:
+            c.close()
+
+
 class Jellyfin:
     def __init__(self):
         self.lock = threading.Lock()
@@ -875,6 +1028,7 @@ class Jellyfin:
         self.plugin_skipped = 0
         self.progress = None   # napredak sinkronizacije za sučelje (faza, korisnik, stavke)
         self.last_duration = None
+        self.db = JfDb(CFG["data_dir"])
 
     def enabled(self):
         return bool(CFG["jf_url"] and CFG["jf_key"])
@@ -951,7 +1105,182 @@ class Jellyfin:
                 out.append({"name": lib.get("Name") or "?", "plugin": plugin, "locations": hits})
         return out
 
-    def sync(self):
+    FULL_EVERY = 24 * 3600   # oznake svakog korisnika barem jednom dnevno pročitaj cijele
+
+    def load(self):
+        """Nakon pokretanja: popis iz baze, bez čekanja Jellyfina."""
+        try:
+            meta, items, users, marks = self.db.read(CFG["jf_url"])
+            if not items or not users or not meta.get("synced"):
+                return False
+            recs, series = self._build(items, {u: r[0] for u, r in users.items()}, marks)
+            with self.lock:
+                if self.synced:
+                    return False
+                self.items, self.series, self.users = recs, series, [r[0] for r in users.values()]
+                self.synced = meta["synced"]
+            log(f"Popis učitan iz baze: {len(recs)} stavki, {len(users)} korisnika, stanje od {meta['synced']}")
+            return True
+        except Exception as e:
+            log("Popis se ne može učitati iz baze:", e)
+            return False
+
+    def _pages(self, uid, params, step=2000, prog=None):
+        start = 0
+        while True:
+            res = self.req("GET", f"/Users/{uid}/Items", {
+                "Recursive": "true", "EnableImages": "false", **params,
+                "StartIndex": start, "Limit": step}, timeout=180) or {}
+            batch = res.get("Items", [])
+            start += len(batch)
+            if prog:
+                prog(start, res.get("TotalRecordCount"))
+            yield from batch
+            if not batch or start >= res.get("TotalRecordCount", 0):
+                return
+
+    @staticmethod
+    def _readers(users):
+        """Najmanje korisnika koji zajedno vide sve što vidi bilo tko. Tko ima dobna ili druga ograničenja,
+        ne vidi cijelu biblioteku, pa dolazi u obzir samo ako je nitko drugi ne vidi."""
+        def folders(u):
+            p = u.get("Policy") or {}
+            if "EnableAllFolders" not in p:
+                return None
+            return {"*"} if p["EnableAllFolders"] else set(p.get("EnabledFolders") or [])
+
+        def limited(u):
+            p = u.get("Policy") or {}
+            return p.get("MaxParentalRating") is not None or any(
+                p.get(k) for k in ("BlockedTags", "AllowedTags", "BlockUnratedItems", "BlockedMediaFolders", "BlockedChannels"))
+        fs = [(u, folders(u)) for u in users]
+        if any(f is None for _, f in fs):
+            return users
+        free = [(u, f) for u, f in fs if not limited(u)]
+        for u, f in free:
+            if "*" in f:
+                return [u]
+        need, out = set().union(*(f for _, f in fs)) if fs else set(), []
+        while need and free:
+            u, f = max(free, key=lambda x: len(x[1] & need))
+            if not f & need:
+                break
+            out.append(u)
+            need -= f
+        return out + [u for u, f in fs if f & need]   # ostatak vide samo ograničeni
+
+    @staticmethod
+    def _mark(it):
+        """(pogledano, započeto, broj, zadnje) ili None kad korisnik naslov nije dirao."""
+        d = it.get("UserData") or {}
+        m = (int(bool(d.get("Played"))), int((d.get("PlaybackPositionTicks") or 0) > 0),
+             d.get("PlayCount") or 0, d.get("LastPlayedDate"))
+        return m if any(m) else None
+
+    def _user_sig(self, uid):
+        """Kratki otisak: broj pogledanih, broj započetih i zadnjih 20 gledanja. Isti otisak = nema promjena."""
+        q = {"Recursive": "true", "IncludeItemTypes": "Movie,Episode", "EnableImages": "false", "EnableUserData": "true"}
+        out = [(self.req("GET", f"/Users/{uid}/Items", dict(q, Filters=f, Limit=0), timeout=180) or {}).get("TotalRecordCount")
+               for f in ("IsPlayed", "IsResumable")]
+        last = self.req("GET", f"/Users/{uid}/Items", dict(q, SortBy="DatePlayed", SortOrder="Descending", Limit=20,
+                                                           EnableTotalRecordCount="false"), timeout=180) or {}
+        out += [[i["Id"], self._mark(i)] for i in last.get("Items", [])]
+        return json.dumps(out)
+
+    def _user_marks(self, uid):
+        """Sve što je korisnik gledao, bez čitanja cijele biblioteke."""
+        q = {"IncludeItemTypes": "Movie,Episode", "EnableUserData": "true"}
+        out = {}
+        for f in ("IsPlayed", "IsResumable"):
+            for it in self._pages(uid, dict(q, Filters=f)):
+                out[it["Id"]] = self._mark(it)
+        # naslovi koje je samo otvorio nisu ni pogledani ni započeti, ali imaju datum
+        # Jellyfin ih ne poreda uvijek točno, pa se staje tek kad ih 500 zaredom nema datum
+        empty = 0
+        for it in self._pages(uid, dict(q, SortBy="DatePlayed", SortOrder="Descending"), 500):
+            m = self._mark(it)
+            if m:
+                out[it["Id"]] = m
+            empty = 0 if m and m[3] else empty + 1
+            if empty >= 500:
+                break
+        return {i: m for i, m in out.items() if m}
+
+    def _by_ids(self, uid, ids, fields):
+        ids = list(ids)
+        for k in range(0, len(ids), 100):
+            yield from (self.req("GET", f"/Users/{uid}/Items", {
+                "Ids": ",".join(ids[k:k + 100]), "Fields": fields, "EnableUserData": "true",
+                "EnableImages": "false"}, timeout=180) or {}).get("Items", [])
+
+    def _build(self, rows, users, marks):
+        """Redovi iz baze -> (items, series) kakve koristi ostatak programa. users: {id: ime}"""
+        items, series_paths = {}, {}
+        for r in rows.values():
+            d = dict(zip(JfDb.ITEM, r))
+            path = map_jf_path(d["path"] or "")
+            if d["type"] == "Series":
+                if path:
+                    series_paths[d["id"]] = (d["name"], path, d["year"], d["added"])
+                continue
+            items[d["id"]] = dict(d, path=path, on_disk=bool(d["on_disk"]), played_by=[], last_played=None,
+                                  play_count=0, in_progress_by=[])
+        for uid, name in users.items():
+            for iid, (played, started, count, last) in marks.get(uid, {}).items():
+                rec = items.get(iid)
+                if rec is None:
+                    continue
+                if played:
+                    rec["played_by"].append(name)
+                elif started:
+                    rec["in_progress_by"].append(name)
+                rec["play_count"] += count
+                if last and (rec["last_played"] is None or last > rec["last_played"]):
+                    rec["last_played"] = last
+        return items, self._series(items, series_paths, len(users))
+
+    @staticmethod
+    def _series(items, series_paths, n_users):
+        series = {}
+        for rec in items.values():
+            if rec["type"] != "Episode":
+                continue
+            sid = rec["series_id"] or rec["series"]
+            s = series.get(sid)
+            if s is None:
+                sp = series_paths.get(sid)
+                s = {"id": sid, "name": rec["series"], "path": sp[1] if sp else None,
+                     "year": sp[2] if sp else None, "added": sp[3] if sp else None,
+                     "episodes": 0, "size": 0, "watched_all": 0, "watched_any": 0,
+                     "watched_all_size": 0, "last_played": None, "seasons": {}, "users": {}}
+                series[sid] = s
+            s["episodes"] += 1
+            s["size"] += rec["size"] or 0
+            if rec["played_by"]:
+                s["watched_any"] += 1
+            if len(set(rec["played_by"])) >= n_users and n_users:
+                s["watched_all"] += 1
+                s["watched_all_size"] += rec["size"] or 0
+            for un in rec["played_by"]:
+                s["users"][un] = s["users"].get(un, 0) + 1
+            if rec["last_played"] and (s["last_played"] is None or rec["last_played"] > s["last_played"]):
+                s["last_played"] = rec["last_played"]
+            ss = s["seasons"].setdefault(str(rec["season"]), {"episodes": 0, "size": 0, "watched_all": 0})
+            ss["episodes"] += 1
+            ss["size"] += rec["size"] or 0
+            if len(set(rec["played_by"])) >= n_users and n_users:
+                ss["watched_all"] += 1
+        for s in series.values():
+            if not s["path"]:
+                eps = [r["path"] for r in items.values()
+                       if r["type"] == "Episode" and (r["series_id"] or r["series"]) == s["id"] and r["path"]]
+                if eps:
+                    cp = os.path.commonpath(eps)
+                    s["path"] = cp if not os.path.isfile(cp) else os.path.dirname(cp)
+        return series
+
+    def sync(self, full=False):
+        """Popis naslova pročitaj jednom, a po korisniku samo ono što je gledao, i to samo ako se nešto promijenilo."""
         if not self.enabled():
             return
         with self.lock:
@@ -967,6 +1296,13 @@ class Jellyfin:
                 self.server = {"name": info.get("ServerName"), "version": info.get("Version")}
             except Exception:
                 self.server = None
+            url = CFG["jf_url"]
+            try:
+                old = self.db.read(url)
+            except Exception as e:
+                log("Baza popisa se ne može pročitati, čitam sve iz Jellyfina:", e)
+                old = ({}, {}, {}, {})
+            _, old_items, old_users, old_marks = old
             plibs = self.plugin_libraries(info)
             ploc = [l for pl in plibs for l in pl["locations"]]
 
@@ -977,117 +1313,101 @@ class Jellyfin:
             if CFG["jf_users"]:
                 users = [u for u in users if u.get("Name", "").lower() in CFG["jf_users"]]
             users = [u for u in users if not (u.get("Policy") or {}).get("IsDisabled")]
-            items = {}
-            series_paths = {}
-            fields = "Path,MediaSources,DateCreated,ProductionYear"
+
+            def row(it):
+                o = old_items.get(it["Id"])
+                return (it["Id"], it.get("Type"), it.get("Name"), it.get("ProductionYear"), it.get("SeriesName"),
+                        it.get("SeriesId"), it.get("ParentIndexNumber"), it.get("IndexNumber"), it.get("Path") or "",
+                        o[9] if o else 0, it.get("DateCreated"), o[11] if o else 0)
+
+            # popis: ne trebaju svi korisnici, dovoljno ih je onoliko koliko zajedno vidi sve biblioteke
+            rows = {}
+            readers = self._readers(users)
+            for idx, u in enumerate(readers):
+                self.progress = dict(self.progress, phase="items", user=idx + 1, users=len(readers), done=0, total=None)
+
+                def prog(done, total):
+                    self.progress = dict(self.progress, done=done, total=total, unique=len(rows))
+                for it in self._pages(u["Id"], {"IncludeItemTypes": "Movie,Episode,Series", "EnableUserData": "false",
+                                                "Fields": "Path,DateCreated,ProductionYear"}, prog=prog):
+                    if in_plugin(it.get("Path") or ""):
+                        skipped.add(it["Id"])
+                    elif it["Id"] not in rows:
+                        rows[it["Id"]] = row(it)
+            if old_items and not rows:
+                raise RuntimeError("Jellyfin je vratio prazan popis, ostaje stari")
+            # oznake
+            fresh = [i for i, r in rows.items() if i not in old_items and r[1] != "Series"]
+            now, new_users, marks, reread = time.time(), {}, {}, 0
             for idx, u in enumerate(users):
-                start = 0
-                self.progress = dict(self.progress, phase="users", user=idx + 1, users=len(users),
-                                     user_name=u.get("Name"), done=0, total=None, unique=len(items))
-                while True:
-                    res = self.req("GET", f"/Users/{u['Id']}/Items", {
-                        "Recursive": "true", "IncludeItemTypes": "Movie,Episode,Series",
-                        "Fields": fields, "EnableUserData": "true", "EnableImages": "false",
-                        "StartIndex": start, "Limit": 2000}, timeout=180) or {}
-                    batch = res.get("Items", [])
-                    for it in batch:
-                        iid = it["Id"]
-                        t = it.get("Type")
-                        if in_plugin(it.get("Path") or ""):
-                            skipped.add(iid)
-                            continue
-                        if t == "Series":
-                            if it.get("Path"):
-                                series_paths[iid] = (it.get("Name"), map_jf_path(it["Path"]),
-                                                     it.get("ProductionYear"), it.get("DateCreated"))
-                            continue
-                        ud = it.get("UserData") or {}
-                        rec = items.get(iid)
-                        if rec is None:
-                            path = map_jf_path(it.get("Path") or "")
-                            ms = it.get("MediaSources") or []
-                            jsize = sum((m.get("Size") or 0) for m in ms[:1])
-                            rec = {
-                                "id": iid, "type": t, "name": it.get("Name"),
-                                "year": it.get("ProductionYear"),
-                                "series": it.get("SeriesName"), "series_id": it.get("SeriesId"),
-                                "season": it.get("ParentIndexNumber"), "episode": it.get("IndexNumber"),
-                                "path": path, "size": jsize, "added": it.get("DateCreated"),
-                                "played_by": [], "last_played": None, "play_count": 0,
-                                "in_progress_by": [],
-                            }
-                            items[iid] = rec
-                        if ud.get("Played"):
-                            rec["played_by"].append(u["Name"])
-                        elif (ud.get("PlaybackPositionTicks") or 0) > 0:
-                            rec["in_progress_by"].append(u["Name"])
-                        rec["play_count"] += ud.get("PlayCount") or 0
-                        lp = ud.get("LastPlayedDate")
-                        if lp and (rec["last_played"] is None or lp > rec["last_played"]):
-                            rec["last_played"] = lp
-                    start += len(batch)
-                    self.progress = dict(self.progress, done=start, total=res.get("TotalRecordCount"),
-                                         unique=len(items))
-                    if not batch or start >= res.get("TotalRecordCount", 0):
-                        break
+                uid, name = u["Id"], u["Name"]
+                self.progress = dict(self.progress, phase="users", user=idx + 1, users=len(users), user_name=name,
+                                     done=0, total=None, unique=len(rows))
+                o = old_users.get(uid)
+                sig = self._user_sig(uid)
+                if (full or not o or o[1] != sig or len(fresh) > 1000
+                        or not 0 <= now - (o[2] or 0) < self.FULL_EVERY):
+                    marks[uid] = self._user_marks(uid)
+                    new_users[uid] = (name, sig, now)
+                    reread += 1
+                else:
+                    m = dict(old_marks.get(uid, {}))
+                    # premješten naslov ima novi id i stare datume, pa ga otisak ne mora pokazati
+                    for it in self._by_ids(uid, fresh, ""):
+                        k = self._mark(it)
+                        if k:
+                            m[it["Id"]] = k
+                    marks[uid] = m
+                    new_users[uid] = (name, sig, o[2])
+                # naslov koji administrator ne vidi
+                miss = [i for i in marks[uid] if i not in rows and i not in skipped]
+                for it in self._by_ids(uid, miss, "Path,DateCreated,ProductionYear") if miss else ():
+                    if in_plugin(it.get("Path") or ""):
+                        skipped.add(it["Id"])
+                    elif it.get("Type") in ("Movie", "Episode"):
+                        rows[it["Id"]] = row(it)
+            marks = {u: {i: v for i, v in m.items() if i in rows} for u, m in marks.items()}
             # Stvarna veličina s diska ako je putanja dostupna
-            self.progress = dict(self.progress, phase="disk", done=0, total=len(items), unique=len(items))
-            for n, rec in enumerate(items.values()):
+            self.progress = dict(self.progress, phase="disk", done=0, total=len(rows), unique=len(rows))
+            nosize = []
+            for n, (iid, r) in enumerate(list(rows.items())):
                 if n % 200 == 0:
                     self.progress = dict(self.progress, done=n)
-                p = rec["path"]
-                rec["on_disk"] = bool(p) and os.path.exists(p)
-                if rec["on_disk"]:
-                    rec["size"] = file_size(p)
-            # Agregat po serijama
-            self.progress = dict(self.progress, phase="series", done=len(items))
-            series = {}
-            for rec in items.values():
-                if rec["type"] != "Episode":
+                if r[1] == "Series":
                     continue
-                sid = rec["series_id"] or rec["series"]
-                s = series.get(sid)
-                if s is None:
-                    sp = series_paths.get(sid)
-                    s = {"id": sid, "name": rec["series"], "path": sp[1] if sp else None,
-                         "year": sp[2] if sp else None, "added": sp[3] if sp else None,
-                         "episodes": 0, "size": 0, "watched_all": 0, "watched_any": 0,
-                         "watched_all_size": 0, "last_played": None, "seasons": {}, "users": {}}
-                    series[sid] = s
-                s["episodes"] += 1
-                s["size"] += rec["size"] or 0
-                if rec["played_by"]:
-                    s["watched_any"] += 1
-                if len(set(rec["played_by"])) >= len(users) and users:
-                    s["watched_all"] += 1
-                    s["watched_all_size"] += rec["size"] or 0
-                for un in rec["played_by"]:
-                    s["users"][un] = s["users"].get(un, 0) + 1
-                if rec["last_played"] and (s["last_played"] is None or rec["last_played"] > s["last_played"]):
-                    s["last_played"] = rec["last_played"]
-                ss = s["seasons"].setdefault(str(rec["season"]), {"episodes": 0, "size": 0, "watched_all": 0})
-                ss["episodes"] += 1
-                ss["size"] += rec["size"] or 0
-                if len(set(rec["played_by"])) >= len(users) and users:
-                    ss["watched_all"] += 1
-            for s in series.values():
-                if not s["path"]:
-                    eps = [r["path"] for r in items.values()
-                           if r["type"] == "Episode" and (r["series_id"] or r["series"]) == s["id"] and r["path"]]
-                    if eps:
-                        cp = os.path.commonpath(eps)
-                        s["path"] = cp if not os.path.isfile(cp) else os.path.dirname(cp)
+                p = map_jf_path(r[8])
+                try:
+                    size, disk = os.stat(p).st_size if p else 0, int(bool(p))
+                except OSError:
+                    size, disk = r[9], 0
+                if not size and not disk:
+                    nosize.append(iid)
+                rows[iid] = r[:9] + (size, r[10], disk)
+            if nosize and readers:
+                for it in self._by_ids(readers[0]["Id"], nosize, "MediaSources"):
+                    ms, r = it.get("MediaSources") or [], rows.get(it["Id"])
+                    if ms and r:
+                        rows[it["Id"]] = r[:9] + (ms[0].get("Size") or 0,) + r[10:]
+            self.progress = dict(self.progress, phase="series", done=len(rows))
+            items, series = self._build(rows, {u["Id"]: u["Name"] for u in users}, marks)
+            synced = now_iso()
             with self.lock:
                 self.plugin_libs = [dict(pl, skipped=0) for pl in plibs]
                 self.plugin_skipped = len(skipped)
                 self.items = items
                 self.series = series
                 self.users = [u["Name"] for u in users]
-                self.synced = now_iso()
+                self.synced = synced
                 self.error = None
                 self.last_duration = round(time.monotonic() - t0, 1)
+            try:
+                n = self.db.write(url, old, rows, new_users, marks, {"synced": synced})
+                self.db.backup()
+                note = f"u bazu upisano promjena: {n}"
+            except Exception as e:
+                note = f"baza nije zapisana: {e}"
             log(f"Jellyfin sinkroniziran: {len(items)} stavki, {len(series)} serija, {len(users)} korisnika "
-                f"({self.last_duration:.0f} s)")
+                f"(ponovno pročitano {reread}), {note} ({self.last_duration:.0f} s)")
         except urllib.error.HTTPError as e:
             self.error = f"HTTP {e.code}: {e.reason}"
             log("Jellyfin greška:", self.error)
@@ -6525,6 +6845,1415 @@ class Storage:
 STORE = Storage()
 
 
+# --------------------------------------------------------------------------
+# Mediji → Online Storage: ručno prebacivanje filmova i serija između NAS-a i online pohrane
+#
+# Podatke kopira agent na NAS-u (rclone), a JellyClean mu samo zadaje posao preko SSH ključa koji smije
+# pokrenuti isključivo tog agenta. Redoslijed za svaki film: provjera, kopiranje, usporedba, Jellyfin,
+# oznake gledanja, Radarr ili Sonarr, Kanta. Serija se seli samo cijela i samo ako je završena. Original se miče tek kad sve prije toga uspije.
+# --------------------------------------------------------------------------
+
+ONLINE_AGENT_SRC = os.path.join(BASE_DIR, "proxmox", "jellyclean-online-agent.sh")
+ONLINE_TOKENS = {}   # token -> istek
+ONLINE_STEPS = ("check", "copy", "compare", "jellyfin", "marks", "radarr", "trash")
+ONLINE_TEXT = ("name", "local", "view", "nas_local", "nas_view", "rclone_conf", "remote", "owner", "quiet",
+               "radarr_url", "tracearr_url", "sonarr_url", "tv_local", "tv_view", "tv_nas_local", "tv_nas_view", "tv_remote")
+ONLINE_SECRET = ("radarr_key", "tracearr_key", "sonarr_key")
+ONLINE_KINDS = ("movie", "series")
+ONLINE_DIRS = ("local", "view", "nas_local", "nas_view", "remote")
+_UD_KEYS = ("Played", "PlayCount", "PlaybackPositionTicks", "IsFavorite", "LastPlayedDate")
+
+
+class OnlineError(ValueError):
+    def __init__(self, msg, kind="error"):
+        super().__init__(msg)
+        self.kind = kind
+
+
+class OnlineCancelled(Exception):
+    pass
+
+
+def online_folder_ok(name):
+    return (isinstance(name, str) and 0 < len(name.encode()) <= 250 and "/" not in name and name[0] not in ".-"
+            and not any(ord(c) < 32 or ord(c) == 127 for c in name))
+
+
+class OnlineTool:
+    TOKEN_MIN = 30
+    POLL = 1.0          # razmak provjere napretka (s)
+    WAIT = 5.0          # razmak provjere Jellyfina i Radarra (s)
+    JF_FIRST = 300      # koliko čekati Jellyfin prije punog osvježavanja biblioteke
+    JF_MAX = 1800
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.finish_lock = threading.Lock()
+        self.job = None
+        self.live = {}
+        self.live_at = 0
+        self.live_err = None
+        self.seen_at = 0
+        self.runner = None
+        self._cfg = None
+        self._about = (0, None)
+        self._trash = (0, None)
+        self._ids = (None, {})
+        self._tr = {"at": 0, "map": {}, "error": None, "busy": False}
+        self._so = {"at": 0, "map": None, "error": None}
+        self._sets = None
+        self._ov_busy = False
+        self._ov_err = None
+
+    # ------------------------------------------------------------ postavke ---
+    def _file(self, n="online.json"):
+        return os.path.join(_GCFG["data_dir"], n)
+
+    def load(self):
+        with self.lock:
+            if self._cfg is None:
+                try:
+                    with open(self._file(), encoding="utf-8") as f:
+                        st = json.load(f)
+                except (OSError, ValueError):
+                    st = {}
+                st = st if isinstance(st, dict) else {}
+                for k in ONLINE_TEXT + ONLINE_SECRET:
+                    st.setdefault(k, "")
+                st.setdefault("parallel", 2)
+                self._cfg = st
+            return dict(self._cfg)
+
+    def _write(self, name, data):
+        p = self._file(name)
+        tmp = p + ".tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, p)
+
+    def save(self, st):
+        with self.lock:
+            self._write("online.json", st)
+            self._cfg = dict(st)
+
+    def set_opts(self, body):
+        with self.lock:
+            st = self.load()
+            for k in ONLINE_TEXT:
+                if k in body:
+                    st[k] = str(body.get(k) or "").strip()
+            for k in ("local", "view", "nas_local", "nas_view", "rclone_conf", "tv_local", "tv_view", "tv_nas_local", "tv_nas_view"):
+                st[k] = st[k].rstrip("/")
+                if st[k] and (not st[k].startswith("/") or ".." in st[k].split("/") or re.search(r"[\x00-\x1f]", st[k])):
+                    raise OnlineError(f"Neispravna putanja: {st[k]}")
+            for k in ("radarr_url", "sonarr_url", "tracearr_url"):
+                st[k] = st[k].rstrip("/")
+                if st[k] and not re.match(r"^https?://[^\s\"'<>]+$", st[k]):
+                    raise OnlineError("Adresa mora počinjati s http:// ili https://")
+            for k in ("remote", "tv_remote"):
+                if st[k] and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_ .+@-]*:[^\x00-\x1f]*", st[k]):
+                    raise OnlineError("Pohrana se upisuje kao naziv:mapa, npr. pohrana:media/movies")
+            if st["owner"] and not re.fullmatch(r"\d{1,7}:\d{1,7}", st["owner"]):
+                raise OnlineError("Vlasnik se upisuje kao broj:broj, npr. 99:100")
+            if st["quiet"] and not self._quiet_range(st["quiet"]):
+                raise OnlineError("Vrijeme se upisuje kao 03:55-04:15")
+            roots = [r.rstrip("/") for _, r in CFG["media"]]
+            for x, t in (("", "filmovima"), ("tv_", "serijama")):
+                lo, vi = st[x + "local"], st[x + "view"]
+                if lo and lo not in roots:
+                    raise OnlineError(f"Mapa s {t} mora biti jedna od medijskih mapa JellyCleana")
+                if lo and vi and (is_within(vi, lo) or is_within(lo, vi)):
+                    raise OnlineError(f"Online mapa ne smije biti unutar mape s {t}, ni obrnuto")
+            for ks in (("local", "view"), ("nas_local", "nas_view"), ("remote",)):
+                for x, y in ((st[i].rstrip("/"), st["tv_" + j].rstrip("/")) for i in ks for j in ks):
+                    if x and y and (x == y or x.startswith(y + "/") or y.startswith(x + "/")):
+                        raise OnlineError("Filmovi i serije moraju imati odvojene mape")
+            if "parallel" in body:
+                st["parallel"] = max(1, min(4, int(body.get("parallel") or 2)))
+            for k in ONLINE_SECRET:
+                v = str(body.get(k) or "").strip()
+                if v:
+                    st[k] = v
+                elif body.get(k + "_clear"):
+                    st[k] = ""
+            self.save(st)
+            self._tr["at"] = self._so["at"] = 0
+        return self.public()
+
+    def public(self):
+        st = self.load()
+        out = {k: st[k] for k in ONLINE_TEXT}
+        out.update(parallel=st["parallel"], host=st.get("host") or "", port=st.get("port") or 22, ip=st.get("ip"),
+                   verified=st.get("verified"), has_radarr_key=bool(st["radarr_key"]), has_tracearr_key=bool(st["tracearr_key"]),
+                   has_sonarr_key=bool(st["sonarr_key"]),
+                   roots=[{"label": l, "path": r.rstrip("/")} for l, r in CFG["media"]])
+        return out
+
+    @staticmethod
+    def _quiet_range(s):
+        m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)\s*-\s*([01]\d|2[0-3]):([0-5]\d)", s or "")
+        return (int(m[1]) * 60 + int(m[2]), int(m[3]) * 60 + int(m[4])) if m else None
+
+    def _is_quiet(self):
+        r = self._quiet_range(self.load()["quiet"])
+        if not r:
+            return False
+        n = datetime.now()
+        n = n.hour * 60 + n.minute
+        return r[0] <= n < r[1] if r[0] <= r[1] else (n >= r[0] or n < r[1])
+
+    # --------------------------------------------------------------- putanje ---
+    def roots(self, kind):
+        """(mapa na NAS-u, online mapa) kako ih vidi JellyClean, ili None ako za tu vrstu nije postavljeno."""
+        st = self._cfg or self.load()
+        x = "tv_" if kind == "series" else ""
+        return (st[x + "local"], st[x + "view"]) if st[x + "local"] and st[x + "view"] else None
+
+    @property
+    def kind(self):
+        return (self.job or {}).get("kind") or "movie"
+
+    def _w(self, film, serija):
+        return serija if self.kind == "series" else film
+
+    def map_jf(self, p, path_map):
+        """Jellyfinova putanja na online pohrani -> putanja koju vidi JellyClean."""
+        for kind in ONLINE_KINDS:
+            r = self.roots(kind)
+            if r:
+                a = self._jf_path(r[1], path_map)
+                if a != r[1] and (p == a or p.startswith(a + "/")):
+                    return r[1] + p[len(a):]
+        return p
+
+    def _jf_path(self, local, path_map):
+        """Putanja JellyCleana -> putanja kako je vidi Jellyfin (online mapa stoji jednako u odnosu na mapu na NAS-u)."""
+        rel, base, online = "", local, None
+        for kind in ONLINE_KINDS:
+            r = self.roots(kind)
+            if r and (local == r[1] or local.startswith(r[1] + "/")):
+                rel, base, online = local[len(r[1]):], r[0], r
+                break
+        for jf, loc in path_map:
+            if base == loc or base.startswith(loc + "/"):
+                base = jf + base[len(loc):]
+                break
+        else:
+            return local
+        if online:
+            base = os.path.normpath(os.path.join(base, os.path.relpath(online[1], online[0])))
+        return base + rel
+
+    # ------------------------------------------------------------------- SSH ---
+    def key_file(self):
+        d = os.path.join(_GCFG["data_dir"], "ssh")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        return os.path.join(d, "online")
+
+    def _ensure_key(self, inst):
+        key = self.key_file()
+        if not os.path.exists(key):
+            r = subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"jellyclean-online {inst}", "-f", key],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise OnlineError("SSH ključ se ne može napraviti: " + (r.stderr or "").strip()[:200])
+        os.chmod(key, 0o600)
+        with open(key + ".pub", encoding="utf-8") as f:
+            return " ".join(f.read().split()[:2] + [f"jellyclean-online {inst}"])
+
+    def _call(self, *args, timeout=60):
+        st = self.load()
+        host, port = st.get("host"), str(st.get("port") or 22)
+        if not host:
+            raise OnlineError("Pristup NAS-u nije postavljen", "none")
+        key = self.key_file()
+        if not os.path.exists(key):
+            raise OnlineError("SSH ključ za NAS ne postoji - klikni 'Postavi pristup'", "none")
+        sd = os.path.dirname(key)
+        cmd = ["ssh", "-p", port, "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+               "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={os.path.join(sd, 'online_known_hosts')}",
+               "-o", "LogLevel=ERROR", "-o", "ControlMaster=auto", "-o", f"ControlPath={os.path.join(sd, 'cm-online')}",
+               "-o", "ControlPersist=60", f"root@{host}", " ".join(args)]
+        try:
+            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise OnlineError("Naredba 'ssh' nije instalirana (apt install openssh-client)")
+        except subprocess.TimeoutExpired:
+            raise OnlineError("NAS nije odgovorio na vrijeme", "unreachable")
+        err = (p.stderr or "").strip()
+        if p.returncode == 255:
+            low = err.lower()
+            if "permission denied" in low:
+                raise OnlineError("NAS je odbio ključ - ponovi 'Postavi pristup'", "auth")
+            if "host key verification failed" in low or "identification has changed" in low:
+                raise OnlineError("Host ključ NAS-a se promijenio - ponovi 'Postavi pristup'", "auth")
+            raise OnlineError(f"Ne mogu se spojiti na {host}:{port}: {err[:200] or 'nepoznata greška'}", "unreachable")
+        out = (p.stdout or "").strip().splitlines()
+        try:
+            res = json.loads(out[-1]) if out else {}
+        except ValueError:
+            res = {}
+        if not res.get("ok"):
+            raise OnlineError(res.get("error") or f"agent na NAS-u nije odgovorio ispravno: {(err or 'prazan odgovor')[:200]}", "agent")
+        return res
+
+    def _b(self, folder):
+        """Mapa kao argument agenta: naziv u base64, a za serije još i oznaka vrste."""
+        return base64.urlsafe_b64encode(folder.encode()).decode() + self._w("", " tv")
+
+    def verify(self):
+        r = self._call("version", timeout=30)
+        with self.lock:
+            st = self.load()
+            st["verified"] = {"at": now_iso(), "agent": r.get("version"), "remote": r.get("remote"), "rclone": r.get("rclone"),
+                              "view_mounted": r.get("view_mounted"), "tv": r.get("tv")}
+            self.save(st)
+        return self.public()
+
+    def setup(self, body, http_host):
+        host = str(body.get("host") or "").strip()
+        if not _PVE_HOST_RE.match(host):
+            raise OnlineError("Upiši IP adresu ili ime NAS-a")
+        try:
+            port = int(body.get("port") or 22)
+            assert 0 < port < 65536
+        except (ValueError, AssertionError):
+            raise OnlineError("Neispravan SSH port")
+        self.set_opts({k: body[k] for k in ONLINE_TEXT if k in body})
+        st = self.load()
+        for k, t in (("local", "mapu s filmovima"), ("view", "online mapu"), ("nas_local", "mapu s filmovima na NAS-u"),
+                     ("nas_view", "online mapu na NAS-u"), ("rclone_conf", "rclone postavke"), ("remote", "pohranu")):
+            if not st[k]:
+                raise OnlineError(f"Upiši {t}")
+        tv = [bool(st["tv_" + k]) for k in ONLINE_DIRS]
+        if any(tv) and not all(tv):
+            raise OnlineError("Za serije ispuni sva polja ili ih ostavi praznima")
+        if not os.path.exists(ONLINE_AGENT_SRC):
+            raise OnlineError(f"U instalaciji JellyCleana nedostaje {ONLINE_AGENT_SRC} - nadogradi JellyClean.")
+        ip = PveAccess.local_ip(host, port)
+        if not ip:
+            raise OnlineError(f"Ne mogu odrediti adresu s koje JellyClean dolazi do {host}")
+        with self.lock:
+            if not re.fullmatch(r"[a-f0-9]{8}", st.get("inst") or ""):
+                st["inst"] = secrets.token_hex(4)
+            self._ensure_key(st["inst"])
+            subprocess.run(["ssh-keygen", "-R", host, "-f", os.path.join(os.path.dirname(self.key_file()), "online_known_hosts")],
+                           capture_output=True)
+            st.update(host=host, port=port, ip=ip)
+            st.pop("verified", None)
+            self.save(st)
+            now = time.time()
+            for t, exp in list(ONLINE_TOKENS.items()):
+                if exp < now:
+                    ONLINE_TOKENS.pop(t, None)
+            tok = secrets.token_urlsafe(18)
+            ONLINE_TOKENS[tok] = now + self.TOKEN_MIN * 60
+        script = self.setup_script()
+        sha = hashlib.sha256(script.encode()).hexdigest()
+        url = f"http://{http_host}/api/online/setup.sh?t={tok}"
+        tmpf = "/tmp/jellyclean-online.sh"
+        return {"url": url, "ip": ip, "host": host, "expires_min": self.TOKEN_MIN,
+                "command": f"curl -fsSL '{url}' -o {tmpf} && echo '{sha}  {tmpf}' | sha256sum -c --quiet && bash {tmpf}; rm -f {tmpf}"}
+
+    def script_for_token(self, tok):
+        exp = ONLINE_TOKENS.get(tok or "")
+        return self.setup_script() if exp and exp > time.time() else None
+
+    def setup_script(self):
+        st = self.load()
+        pub = self._ensure_key(st["inst"])
+        with open(ONLINE_AGENT_SRC, encoding="utf-8") as f:
+            agent = f.read().rstrip("\n")
+        q = shlex.quote
+        conf = "\n".join(f"{k}={q(v)}" for k, v in (("RCLONE_CONF", st["rclone_conf"]), ("REMOTE", st["remote"]),
+                         ("LOCAL", st["nas_local"]), ("VIEW", st["nas_view"]), ("OWNER", st["owner"]), ("INST", st["inst"]), ("TV_REMOTE", st["tv_remote"]),
+                         ("TV_LOCAL", st["tv_nas_local"]), ("TV_VIEW", st["tv_nas_view"])))
+        if re.search(r"^JC_(AGENT|CONF)_EOF$", agent + "\n" + conf, re.M):
+            raise OnlineError("skripta sadrži graničnik heredoca")
+        return f"""#!/bin/bash
+# JellyClean {APP_VERSION} - pristup NAS-u za Online Storage
+# Pokreni kao root na NAS-u. Upisuje agenta i njegove postavke, te ključ JellyCleana koji smije
+# pokrenuti SAMO tog agenta i samo s adrese {st.get('ip')}.
+set -euo pipefail
+FROM={q(st.get('ip') or '')}
+PUB={q(pub)}
+die() {{ printf 'GREŠKA: %s\\n' "$*" >&2; exit 1; }}
+[ "$(id -u)" = 0 ] || die "pokreni kao root"
+[ -n "$FROM" ] || die "nedostaje IP adresa JellyCleana"
+for c in rclone jq flock setsid sha1sum base64; do command -v $c >/dev/null || die "nedostaje program $c"; done
+# Unraid: sustav je u memoriji, trajno je samo ono na /boot
+if [ -d /boot/config/plugins ]; then D=/boot/config/jellyclean-online; else D=/etc/jellyclean-online; fi
+umask 077
+mkdir -p "$D"
+cat > "$D/agent.new" <<'JC_AGENT_EOF'
+{agent}
+JC_AGENT_EOF
+bash -n "$D/agent.new" || die "preuzeti agent nije ispravan"
+mv -f "$D/agent.new" "$D/agent.sh"
+cat > "$D/agent.conf" <<'JC_CONF_EOF'
+{conf}
+JC_CONF_EOF
+echo "1/3 Agent: $D"
+[ -d /root/.ssh ] || mkdir -m 700 /root/.ssh
+AK=/root/.ssh/authorized_keys
+[ -e "$AK" ] || : > "$AK"
+OLD=$(grep -vF " jellyclean-online {st['inst']}" "$AK" || true)
+{{ [ -z "$OLD" ] || printf '%s\\n' "$OLD"
+  printf 'from="%s",command="bash %s/agent.sh %s",restrict %s\\n' "$FROM" "$D" "$D" "$PUB"; }} > "$AK"
+chmod 600 "$AK"
+echo "2/3 Ključ: samo s $FROM, samo agent"
+OUT=$(SSH_ORIGINAL_COMMAND=version bash "$D/agent.sh" "$D")
+case $OUT in *'"ok":true'*) echo "3/3 Agent radi";; *) die "agent javlja: $OUT";; esac
+echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
+"""
+
+    def revoke(self):
+        with self.lock:
+            if self.active():
+                raise OnlineError("Prebacivanje je u tijeku")
+            st = self.load()
+            err = None
+            try:
+                self._call("revoke", timeout=30)
+            except OnlineError as e:
+                err = str(e)
+            for ext in ("", ".pub"):
+                try:
+                    os.remove(self.key_file() + ext)
+                except OSError:
+                    pass
+            for k in ("host", "port", "ip", "verified"):
+                st.pop(k, None)
+            self.save(st)
+        return {"ok": True, "error": err}
+
+    # -------------------------------------------------------- vanjski podaci ---
+    @staticmethod
+    def _http(method, url, headers=None, body=None, timeout=60):
+        r = urllib.request.Request(url, data=json.dumps(body).encode() if body is not None else None, method=method)
+        r.add_header("Accept", "application/json")
+        r.add_header("User-Agent", "JellyClean")
+        if body is not None:
+            r.add_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            r.add_header(k, v)
+        with urllib.request.urlopen(r, timeout=timeout) as resp:
+            raw = resp.read()
+        return json.loads(raw) if raw else None
+
+    def _arr(self, app, method, path, body=None, timeout=60):
+        """Radarr i Sonarr imaju isti oblik API-ja."""
+        st, nm = self.load(), app.capitalize()
+        try:
+            return self._http(method, st[app + "_url"] + "/api/v3" + path, {"X-Api-Key": st[app + "_key"]}, body, timeout)
+        except urllib.error.HTTPError as e:
+            raise OnlineError(f"{nm}: " + ("ključ nije ispravan" if e.code == 401 else f"HTTP {e.code}"))
+        except (OSError, ValueError) as e:
+            raise OnlineError(f"{nm} ne odgovara: {getattr(e, 'reason', None) or e}")
+
+    def test(self, what):
+        if what == "tracearr":
+            return self.test_tracearr()
+        if what not in ("radarr", "sonarr"):
+            raise OnlineError("nepoznata provjera")
+        r = self._arr(what, "GET", "/system/status", timeout=15) or {}
+        name = r.get("appName") or what.capitalize()
+        if name.lower() != what:
+            raise OnlineError(f"Na toj adresi je {name}, a ne {what.capitalize()}")
+        return {"ok": True, "text": f"{name} {r.get('version') or ''} odgovara"}
+
+    def _sonarr_map(self, fresh=False):
+        """naziv mape i tvdb -> stanje serije u Sonarru; None ako Sonarr nije podešen."""
+        st, c = self.load(), self._so
+        if not (st["sonarr_url"] and st["sonarr_key"]):
+            return None
+        if fresh or time.time() - c["at"] > 600:
+            try:
+                out = {}
+                for x in self._arr("sonarr", "GET", "/series", timeout=60) or []:
+                    miss = 0
+                    for e in x.get("seasons") or []:
+                        q = e.get("statistics") or {}
+                        # redovne sezone moraju biti cijele; od posebnih epizoda broje se samo one koje Sonarr traži
+                        miss += max(0, (q.get("totalEpisodeCount" if e.get("seasonNumber") else "episodeCount") or 0)
+                                    - (q.get("episodeFileCount") or 0))
+                    rec = {"id": x["id"], "ended": bool(x.get("ended") or x.get("status") == "ended"), "missing": miss}
+                    out[("dir", os.path.basename((x.get("path") or "").rstrip("/")))] = rec
+                    if x.get("tvdbId"):
+                        out[("tvdb", str(x["tvdbId"]))] = rec
+                c["map"], c["error"] = out, None
+            except OnlineError as e:
+                c["map"], c["error"] = {}, str(e)
+            c["at"] = time.time()
+        return c["map"]
+
+    def _why_not(self, folder, info, so):
+        """Zašto serija ne može online (None = može): sele se samo cijele, završene serije."""
+        if so is not None:
+            if self._so["error"]:
+                return "Sonarr ne odgovara"
+            rec = so.get(("dir", folder)) or so.get(("tvdb", info.get("tvdb")))
+            if rec:
+                return "još izlazi" if not rec["ended"] else f"nedostaje epizoda: {rec['missing']}" if rec["missing"] else None
+        s = (info.get("status") or "").lower()
+        return None if s == "ended" else "još izlazi" if s else "nije poznato je li završena"
+
+    def _tracearr(self, path):
+        st = self.load()
+        try:
+            return self._http("GET", st["tracearr_url"] + "/api/v2/public" + path,
+                              {"Authorization": "Bearer " + st["tracearr_key"]}, timeout=60) or {}
+        except urllib.error.HTTPError as e:
+            raise OnlineError("Tracearr: " + ("ključ nije ispravan" if e.code in (401, 403) else
+                                              "ova verzija nema potreban API (treba 2.0 ili novija)" if e.code == 404 else f"HTTP {e.code}"))
+        except (OSError, ValueError) as e:
+            raise OnlineError(f"Tracearr ne odgovara: {getattr(e, 'reason', None) or e}")
+
+    def tracearr_load(self, kind="movie"):
+        out, cursor = {}, None
+        for _ in range(200):
+            q = {"media_type": "show" if kind == "series" else "movie", "min_state": "partial", "pageSize": 1000}
+            if cursor:
+                q["cursor"] = cursor
+            r = self._tracearr("/watched-media?" + urllib.parse.urlencode(q))
+            for m in r.get("data") or []:
+                rec = {"plays": m.get("plays") or 0, "last": m.get("last_watched_day"), "state": m.get("watched_state")}
+                for k in ("tvdb", "tmdb", "imdb"):
+                    if m.get(k + "_id"):
+                        out[(kind, k, str(m[k + "_id"]))] = rec
+                out.setdefault((kind, "name", _norm_title(m.get("title")), m.get("year")), rec)
+            cursor = (r.get("meta") or {}).get("nextCursor")
+            if not cursor:
+                break
+        return out
+
+    def _tracearr_map(self, wait=False):
+        st = self.load()
+        if not (st["tracearr_url"] and st["tracearr_key"]):
+            return None
+        t = self._tr
+
+        def work():
+            try:
+                t["map"] = {**self.tracearr_load(), **(self.tracearr_load("series") if self.roots("series") else {})}
+                t["error"] = None
+            except Exception as e:
+                t["error"] = str(e)
+            finally:
+                t["at"], t["busy"] = time.time(), False
+        with self.lock:
+            due = time.time() - t["at"] > 600 and not t["busy"]
+            if due:
+                t["busy"] = True
+        if due:
+            if wait or not t["map"]:
+                work()
+            else:
+                threading.Thread(target=work, daemon=True).start()
+        return t["map"]
+
+    def test_tracearr(self):
+        self._tr["at"] = 0
+        m = self._tracearr_map(wait=True)
+        if m is None:
+            raise OnlineError("Upiši adresu i ključ Tracearra")
+        if self._tr["error"]:
+            raise OnlineError(self._tr["error"])
+        return {"ok": True, "text": f"Tracearr odgovara, gledanih filmova: {len([k for k in m if k[:2] == ('movie', 'name')])}"}
+
+    # ----------------------------------------------------------------- popis ---
+    def _provider_ids(self):
+        """id stavke -> {tmdb, imdb, tvdb, status}; osvježi se nakon svake sinkronizacije Jellyfina."""
+        if self._ids[0] != JF.synced or not self._ids[1]:
+            try:
+                got = self._jf_list("Movie") + (self._jf_list("Series") if self.roots("series") else [])
+                self._ids = (JF.synced, {i["Id"]: {**{k.lower(): str(v) for k, v in (i.get("ProviderIds") or {}).items()},
+                                                   "status": i.get("Status")} for i in got})
+            except Exception as e:
+                dbg(f"Online Storage: TMDb oznake nisu učitane - {e}")
+        return self._ids[1]
+
+    @staticmethod
+    def _jf_list(types, term=None, parent=None):
+        q = {"Recursive": "true", "IncludeItemTypes": types, "Fields": "ProviderIds,Path,DateCreated,Status", "EnableImages": "false",
+             "EnableTotalRecordCount": "false"}
+        if term:
+            q.update(SearchTerm=term, Limit=100)
+        if parent:
+            q["ParentId"] = parent
+        return (JF.req("GET", "/Items", q, timeout=180) or {}).get("Items") or []
+
+    @staticmethod
+    def _split(path, root):
+        """(mapa filma, ostatak) za datoteku unutar korijena; None ako film nema svoju mapu."""
+        if not root or not (path or "").startswith(root + "/"):
+            return None
+        a = path[len(root) + 1:].split("/", 1)
+        return tuple(a) if len(a) == 2 and online_folder_ok(a[0]) else None
+
+    def films(self, kind="movie", fresh=False):
+        """Popis filmova (ili serija) na obje strane, složen po mapama."""
+        roots = self.roots(kind)
+        if not roots:
+            return {"nas": [], "online": []}
+        local, view = roots
+        tv = kind == "series"
+        sizes = {}
+        with SCAN.lock:
+            files = SCAN.files
+        pre = local + "/"
+        for f in files:
+            if f[0].startswith(pre):
+                k = f[0][len(pre):].split("/", 1)
+                if len(k) == 2:
+                    s = sizes.setdefault(k[0], [0, 0])
+                    s[0] += f[1]
+                    if f[3] > 1:
+                        s[1] += f[1]
+        with use_server(SERVERS.default()):
+            ids = self._provider_ids()
+            with JF.lock:
+                items = [i for i in JF.items.values() if i["type"] == ("Episode" if tv else "Movie")]
+                shows = dict(JF.series) if tv else {}
+        tr = self._tracearr_map()
+        so = self._sonarr_map(fresh) if tv else None
+        out = {"nas": {}, "online": {}}
+        for it in items:
+            for side, root in (("nas", local), ("online", view)):
+                sp = self._split(it["path"], root)
+                if not sp:
+                    continue
+                show = shows.get(it["series_id"]) or {}
+                name, year = (it["series"] or sp[0], show.get("year")) if tv else (it["name"], it["year"])
+                p = ids.get(it["series_id"] if tv else it["id"]) or {}
+                r = out[side].get(sp[0])
+                if r is None:
+                    r = out[side][sp[0]] = {"folder": sp[0], "name": name, "year": year, "size": 0, "shared": 0,
+                                            "added": (show.get("added") if tv else None) or it["added"], "last": None, "plays": 0,
+                                            "viewers": set(), "started": False}
+                    if tv:
+                        r.update(episodes=0, block=self._why_not(sp[0], p, so))
+                if tv:
+                    r["episodes"] += 1
+                r["size"] += it["size"] or 0
+                r["viewers"].update(it["played_by"])
+                r["started"] = r["started"] or bool(it["in_progress_by"])
+                if it["last_played"] and (not r["last"] or it["last_played"] > r["last"]):
+                    r["last"] = it["last_played"]
+                if tr is None or tv:
+                    r["plays"] += it["play_count"]
+                if tr is not None:
+                    r["m"] = next((m for m in (tr.get((kind, k, p.get(k))) for k in ("tvdb", "tmdb", "imdb")) if m),
+                                  None) or tr.get((kind, "name", _norm_title(name), year))
+                    # Tracearr ne mora imati cijelu povijest, zato vrijedi veći broj i noviji datum
+                    if not tv:
+                        r["plays"] = max(r["plays"], it["play_count"])
+        for side in out:
+            for r in out[side].values():
+                m = r.pop("m", None)
+                if m:
+                    r["plays"] = max(r["plays"], m["plays"])
+                    r["started"] = True
+                    if m["last"] and (not r["last"] or m["last"] > r["last"][:10]):
+                        r["last"] = m["last"]
+                if side == "nas" and r["folder"] in sizes:
+                    r["size"], r["shared"] = sizes[r["folder"]]
+                r["viewers"] = len(r["viewers"])
+            out[side] = sorted(out[side].values(), key=lambda r: -r["size"])
+        return out
+
+    def about(self, fresh=False):
+        if fresh or time.time() - self._about[0] > 120:
+            self._about = (time.time(), self._call("about", timeout=60))
+        return self._about[1]
+
+    def overview(self):
+        """Mjesto na online pohrani za Pregled. Ne čeka NAS: vrati zadnje poznato, a svježe dohvati u pozadini."""
+        st = self.load()
+        if not st.get("host"):
+            return None
+        if time.time() - self._about[0] > 120 and not self._ov_busy:
+            self._ov_busy = True
+
+            def work():
+                try:
+                    self.about(fresh=True)
+                    self._ov_err = None
+                except OnlineError as e:
+                    self._ov_err = str(e)
+                finally:
+                    self._ov_busy = False
+            threading.Thread(target=work, daemon=True).start()
+        a = (self._about[1] or {}).get("remote") or {}
+        return {"name": st["name"], "total": a.get("total"), "used": a.get("used"), "free": a.get("free"), "error": self._ov_err}
+
+    def remote_trash(self, fresh=False):
+        if fresh or time.time() - self._trash[0] > 300:
+            self._trash = (time.time(), self._call("trashlist", timeout=120).get("items") or [])
+        return self._trash[1]
+
+    def status(self):
+        out = {"cfg": self.public(), "ready": False, "state": "none", "message": None, "about": None, "trash": [],
+               "allow": bool(CFG["allow_delete"]), "tracearr": {"on": False}}
+        st = self.load()
+        out["tracearr"] = {"on": bool(st["tracearr_url"] and st["tracearr_key"])}
+        if st.get("host"):
+            try:
+                out["about"] = self.about()
+                out["trash"] = self.remote_trash()
+                out["state"] = "ok"
+            except OnlineError as e:
+                out["state"], out["message"] = e.kind, str(e)
+        out.update(self.films())
+        out["series"] = dict(self.films("series"), on=bool(self.roots("series")), error=self._so["error"])
+        with use_server(SERVERS.default()):
+            p = JF.progress or {}
+            out["reading"] = {"user": p.get("user"), "users": p.get("users")} if not JF.synced and JF.running else None
+            out["jf_error"] = JF.error if not JF.synced and not JF.running else None
+        out["tracearr"]["error"] = self._tr["error"] if out["tracearr"]["on"] else None
+        out["ready"] = out["state"] == "ok"
+        out["job"] = self.job_status()
+        return out
+
+    def trash_empty(self):
+        if self.active():
+            raise OnlineError("Prebacivanje je u tijeku - pričekaj da završi")
+        size = sum(i["size"] for i in self.remote_trash(fresh=True))
+        self._call("trashempty", timeout=300)
+        self._trash = (0, None)
+        self._about = (0, self._about[1])
+        log(f"Online Storage: kanta na online pohrani ispražnjena, {size} B")
+        return {"freed": size}
+
+    # ------------------------------------------------------------------ posao ---
+    def active(self):
+        return bool(self.job and not self.job.get("finished"))
+
+    def _save_job(self):
+        with self.lock:
+            self._write("online-job.json", self.job)
+
+    def resume(self):
+        """Nakon ponovnog pokretanja JellyCleana nastavi započeti posao."""
+        try:
+            with open(self._file("online-job.json"), encoding="utf-8") as f:
+                self.job = json.load(f)
+        except (OSError, ValueError):
+            return
+        if self.active():
+            log("Online Storage: nastavljam započeto prebacivanje")
+            self._launch()
+
+    def start(self, op, folders, kind="movie"):
+        tv = kind == "series"
+        if op not in ("up", "down"):
+            raise OnlineError("nepoznat smjer")
+        if kind not in ONLINE_KINDS:
+            raise OnlineError("nepoznata vrsta")
+        if not CFG["allow_delete"]:
+            raise OnlineError("Izmjene su isključene (ALLOW_DELETE=false)")
+        if not isinstance(folders, list) or not folders:
+            raise OnlineError("Ništa nije odabrano")
+        have = {r["folder"]: r for r in self.films(kind, fresh=True)["nas" if op == "up" else "online"]}
+        films = []
+        for f in dict.fromkeys(folders):
+            r = have.get(f) if online_folder_ok(f) else None
+            if not r:
+                raise OnlineError(f"{'Serija' if tv else 'Film'} nije na popisu: {str(f)[:200]}")
+            if tv and op == "up" and r["block"]:
+                raise OnlineError(f"{r['name']}: {r['block']}. Online idu samo cijele, završene serije.")
+            films.append({"folder": f, "name": r["name"], "year": r["year"], "size": r["size"], "state": "waiting", "step": None,
+                          "error": None, "notes": []})
+        v = self._call("version", timeout=30)
+        if tv and not v.get("tv"):
+            raise OnlineError("NAS još ne zna za serije - u Postavkama ponovi 'Postavi pristup'")
+        with self.lock:
+            if self.active():
+                raise OnlineError("Prebacivanje je već u tijeku")
+            old = [f["name"] for f in (self.job or {}).get("films", []) if f.get("copy_left") and (self.kind != kind or f["folder"] not in folders)]
+            if old:
+                raise OnlineError(f"Najprije riješi nedovršeno: {old[0]}")
+            self.job = {"id": time.strftime("%Y%m%d-%H%M%S"), "op": op, "kind": kind, "started": time.time(), "finished": None, "cancel": False,
+                        "films": films}
+            self._save_job()
+        log(f"Online Storage: {'prebacujem online' if op == 'up' else 'vraćam na NAS'} - {'serija' if tv else 'filmova'}: {len(films)}")
+        self._launch()
+        return self.job_status()
+
+    def _launch(self):
+        self._sets = None
+        self.live, self.live_at = {}, 0
+        self.runner = threading.Thread(target=self._run, daemon=True)
+        self.runner.start()
+
+    def cancel(self):
+        with self.lock:
+            if not self.active():
+                raise OnlineError("Nema posla u tijeku")
+            self.job["cancel"] = True
+            self._save_job()
+        log("Online Storage: prekid zatražen")
+        return self.job_status()
+
+    def drop(self, folder):
+        """Obriši gotovu, ali neiskorištenu kopiju filma kojem kasniji korak nije uspio."""
+        with self.lock:
+            if self.active():
+                raise OnlineError("Prebacivanje je u tijeku")
+            f = next((x for x in (self.job or {}).get("films", []) if x["folder"] == folder and x.get("copy_left")), None)
+            if not f:
+                raise OnlineError("Kopija ne postoji")
+            self._call("cancel", self._b(folder), timeout=120)
+            f["copy_left"] = False
+            self._save_job()
+        self._notify(self._dst(self.job["op"], folder), "Deleted")
+        log(f"Online Storage: kopija obrisana - {folder}")
+        return self.job_status()
+
+    def job_status(self):
+        self.seen_at = time.time()
+        with self.lock:
+            if not self.job:
+                return None
+            # oznake i popisi za kasnije korake mogu biti veliki, a stranici ne trebaju
+            j = json.loads(json.dumps({**self.job, "films": [{k: v for k, v in f.items() if k not in ("marks", "sets", "old_ids")}
+                                                             for f in self.job["films"]]}))
+        speed = conns = 0
+        done = total = 0
+        for f in j["films"]:
+            lv = self.live.get(f["folder"]) if f["state"] == "running" else None
+            size = f["size"] or 0
+            got = size if f["state"] in ("done",) or f.get("copied") else 0
+            if lv:
+                size = lv.get("size") or size
+                if f["step"] == "copy":
+                    got = min(lv.get("bytes") or 0, size)
+                    f["live"] = {"bytes": got, "size": size, "speed": lv.get("speed") or 0, "conns": lv.get("conns") or 0}
+                elif f["step"] == "compare":
+                    f["live"] = {"pct": min(99, int(100 * (lv.get("check_read") or 0) / size)) if size else 0,
+                                 "conns": lv.get("conns") or 0, "speed": 0}
+                speed += (f.get("live") or {}).get("speed") or 0
+                conns += (f.get("live") or {}).get("conns") or 0
+            if f["state"] in ("waiting", "running", "done"):
+                done += got
+                total += size
+        j.update(speed=speed, conns=conns, bytes=done, total=total, eta=int((total - done) / speed) if speed > 0 else None,
+                 live_error=self.live_err if self.active() else None)
+        return j
+
+    def _monitor(self):
+        while self.active():
+            try:
+                r = self._call("status", timeout=20)
+                self.live = self._mine(r)
+                self.live_at, self.live_err = time.time(), None
+            except OnlineError as e:
+                self.live_err = str(e)
+            time.sleep(self.POLL if time.time() - self.seen_at < 10 else max(self.POLL, 4 * self.POLL))
+
+    def _run(self):
+        j = self.job
+        with use_server(SERVERS.default()):
+            for f in j["films"]:
+                if f["state"] == "running":
+                    f["state"] = "waiting"
+            CtxThread(target=self._monitor, daemon=True).start()
+            ws = [CtxThread(target=self._worker, daemon=True) for _ in range(min(self.load()["parallel"], len(j["films"])))]
+            for w in ws:
+                w.start()
+            for w in ws:
+                w.join()
+            with self.lock:
+                j["finished"] = time.time()
+                self._save_job()
+            self._about, self._trash = (0, self._about[1]), (0, None)
+            n = sum(f["state"] == "done" for f in j["films"])
+            log(f"Online Storage: gotovo, uspjelo {n} od {len(j['films'])}")
+            refresh_disks()
+            if n:
+                CtxThread(target=self._resync, daemon=True).start()
+
+    @staticmethod
+    def _resync():
+        while JF.running:       # čitanje koje je već u tijeku počelo je prije premještanja, pa ne vrijedi
+            time.sleep(1)
+        JF.sync(full=True)
+
+    def _worker(self):
+        j = self.job
+        while True:
+            while self._is_quiet() and not j["cancel"]:
+                time.sleep(min(20, self.WAIT))
+            with self.lock:
+                f = next((x for x in j["films"] if x["state"] == "waiting"), None)
+                if not f:
+                    return
+                if j["cancel"] and not f.get("begun"):
+                    f.update(state="cancelled", step=None)
+                    self._save_job()
+                    continue
+                f.update(state="running", error=None, t0=f.get("t0") or time.time())
+            try:
+                self._film(j["op"], f)
+                f.update(state="done", step=None, t1=time.time(), copy_left=False)
+                log(f"Online Storage: gotovo - {f['folder']}")
+            except OnlineCancelled:
+                f.update(state="cancelled")
+                log(f"Online Storage: prekinuto - {f['folder']}")
+            except Exception as e:
+                if not isinstance(e, OnlineError):
+                    traceback.print_exc()
+                f.update(state="skipped" if getattr(e, "kind", "") == "skip" else "failed", error=str(e) or type(e).__name__)
+                log(f"Online Storage: {f['folder']} - {f['error']}")
+            with self.lock:
+                self._save_job()
+
+    def _step(self, f, s):
+        with self.lock:
+            f["step"] = s
+            self._save_job()
+
+    def _side(self, i):
+        r = self.roots(self.kind)
+        if not r:
+            raise OnlineError("Mape više nisu postavljene")
+        return r[i]
+
+    def _src(self, op, folder):
+        return os.path.join(self._side(0 if op == "up" else 1), folder)
+
+    def _dst(self, op, folder):
+        return os.path.join(self._side(1 if op == "up" else 0), folder)
+
+    # ---------------------------------------------------------- jedan film ---
+    def _film(self, op, f):
+        folder, b = f["folder"], self._b(f["folder"])
+        if not f.get("copied"):
+            self._step(f, "check")
+            who = self._watching(folder)
+            if who:
+                raise OnlineError(f"Preskočeno - {self._w('film', 'seriju')} upravo gleda {who}", "skip")
+            try:
+                self._copy(op, f, b)
+            except (OnlineError, OnlineCancelled):
+                self._cleanup(f, b)
+                raise
+            with self.lock:
+                f["copied"] = f["copy_left"] = True
+                self._save_job()
+        self._step(f, "jellyfin")
+        while not f.get("removing") and (self._watching(folder) or self._is_quiet()):
+            if self.job["cancel"]:
+                self._cleanup(f, b)
+                self._notify(self._dst(op, folder), "Deleted")
+                raise OnlineCancelled()
+            f["wait"] = "čekam da završi gledanje ili usklađivanje"
+            time.sleep(self.WAIT)
+        f.pop("wait", None)
+        with self.finish_lock:
+            self._finish(op, f, b)
+        try:
+            self._call("forget", b)
+        except OnlineError as e:
+            f["notes"].append(f"NAS nije zatvorio posao: {e}")
+
+    def _cleanup(self, f, b):
+        if not f.get("begun"):
+            return
+        try:
+            self._call("cancel", b, timeout=180)
+            f["begun"] = f["copied"] = f["copy_left"] = False
+        except OnlineError as e:
+            if "nema započetog posla" in str(e):
+                f["begun"] = False
+                return
+            f["copy_left"] = True
+            f["notes"].append(f"Nedovršena kopija nije obrisana: {e}")
+
+    def _copy(self, op, f, b):
+        folder = f["folder"]
+        cur = self._jobs().get(folder)
+        if not (f.get("begun") and cur and cur["phase"] != "failed"):
+            ab = self.about(fresh=True)
+            free = (ab.get("remote") or {}).get("free") if op == "up" else ab.get("local_free")
+            busy = sum(max(0, (x.get("size") or 0) - (x.get("bytes") or 0)) for n, x in self._jobs().items()
+                       if n != folder and x["phase"] == "copy")
+            if free is not None and free < (f["size"] or 0) * 1.02 + busy + (1 << 30):
+                raise OnlineError("Nema dovoljno mjesta na " + ("online pohrani" if op == "up" else "NAS-u"))
+            f["begun"] = True
+            self._step(f, "copy")
+            try:
+                self._call("start", op, b, timeout=120)
+            except OnlineError as e:
+                if e.kind == "agent":
+                    f["begun"] = False    # agent nije ništa započeo, pa nema što ni brisati
+                raise
+            log(f"Online Storage: kopiram {folder}")
+        since = time.time()
+        while True:
+            if self.job["cancel"]:
+                raise OnlineCancelled()
+            time.sleep(self.POLL)
+            if self.live_at < since:
+                if time.time() - max(since, self.live_at) > 900:
+                    raise OnlineError(f"NAS se ne javlja 15 minuta: {self.live_err}")
+                continue
+            lv = self.live.get(folder)
+            if lv is None:
+                raise OnlineError("NAS više ne zna za ovaj posao (ponovno pokrenut?)")
+            if lv["phase"] == "check" and f["step"] != "compare":
+                self._step(f, "compare")
+            elif lv["phase"] == "copy" and f["step"] != "copy":
+                self._step(f, "copy")
+            elif lv["phase"] == "failed":
+                raise OnlineError(lv.get("error") or "Kopiranje nije uspjelo")
+            elif lv["phase"] == "done":
+                f["size"] = lv.get("size") or f["size"]
+                return
+
+    def _mine(self, r):
+        """Poslovi agenta za vrstu koja se upravo prebacuje (film i serija mogu imati isti naziv mape)."""
+        return {x["name"]: x for x in r.get("jobs") or [] if (x.get("kind") or "") == self._w("", "tv")}
+
+    def _jobs(self):
+        return self._mine(self._call("status", timeout=30))
+
+    def _watching(self, folder):
+        """Tko upravo gleda film ili epizodu, na bilo kojem Jellyfin serveru."""
+        for sv in SERVERS.all():
+            with use_server(sv):
+                if not JF.enabled():
+                    continue
+                try:
+                    ss = JF.req("GET", "/Sessions", timeout=20) or []
+                except Exception as e:
+                    if sv is SERVERS.default():
+                        raise OnlineError(f"Jellyfin ne odgovara: {e}")
+                    dbg(f"Online Storage: {sv.name} ne odgovara - {e}")
+                    continue
+                for s in ss:
+                    if f"/{folder}/" in ((s.get("NowPlayingItem") or {}).get("Path") or ""):
+                        return s.get("UserName") or "netko"
+        return None
+
+    def _notify(self, path, kind):
+        """Javi svim Jellyfin serverima da se mapa promijenila."""
+        for sv in SERVERS.all():
+            with use_server(sv):
+                if not JF.enabled():
+                    continue
+                try:
+                    JF.req("POST", "/Library/Media/Updated", None,
+                           {"Updates": [{"Path": self._jf_path(path, CFG["path_map"]), "UpdateType": kind}]}, timeout=30)
+                except Exception as e:
+                    dbg(f"Online Storage: obavijest za {sv.name} nije prošla - {e}")
+
+    def _find(self, root_jf, term=None):
+        """Stavke Jellyfina unutar mape: putanja od mape -> stavka. Kod serije je "" sama serija, pa sezone i epizode."""
+        if self.kind != "series":
+            return {i["Path"][len(root_jf) + 1:]: i for i in self._jf_list("Movie", term)
+                    if (i.get("Path") or "").startswith(root_jf + "/")}
+        show = next((i for i in self._jf_list("Series", term) if (i.get("Path") or "").rstrip("/") == root_jf), None)
+        if not show:
+            return {}
+        out = {"": show}
+        for i in self._jf_list("Season,Episode", parent=show["Id"]):
+            p = i.get("Path") or ""
+            if p.startswith(root_jf + "/"):
+                out[p[len(root_jf) + 1:]] = i
+            elif not p and i.get("Type") == "Season":
+                out[f"#{i.get('IndexNumber')}"] = i      # sezona bez svoje mape
+        return out
+
+    def _wait_jf(self, path, kind, ready, what, seen=None):
+        """Čekaj da Jellyfin vidi promjenu: najprije ciljana obavijest, zatim puno osvježavanje.
+        Dok broj nađenih stavki (seen) raste, čekanje se računa ispočetka."""
+        t0 = nt = time.time()
+        full, had = False, 0
+        self._notify(path, kind)
+        while True:
+            try:
+                r = ready()
+            except (OSError, ValueError) as e:      # Jellyfin je možda zauzet osvježavanjem
+                dbg(f"Online Storage: {e}")
+                r = None
+            if r:
+                return r
+            if seen and seen() > had:
+                had, t0, nt = seen(), time.time(), time.time()
+            el = time.time() - t0
+            if el > self.JF_MAX:
+                raise OnlineError(what)
+            if not full and el > self.JF_FIRST:
+                full = True
+                JF.library_refresh()
+            elif not full and time.time() - nt > 90:
+                nt = time.time()
+                self._notify(path, kind)
+            time.sleep(self.WAIT)
+
+    def _finish(self, op, f, b):
+        folder, app = f["folder"], self._w("Radarr", "Sonarr")
+        src, dst = self._src(op, folder), self._dst(op, folder)
+        jsrc, jdst = self._jf_path(src, CFG["path_map"]), self._jf_path(dst, CFG["path_map"])
+        if f.get("removing") and not f.get("moved"):    # prekinuto baš dok se original micao
+            if op == "down" or os.path.isdir(src):
+                self._remove_source(op, f, src, b)
+            f["moved"] = True
+        term = f["name"]
+        if not f.get("moved"):
+            self._step(f, "jellyfin")
+            old = self._find(jsrc, term)
+            if not old:
+                term = None
+                old = self._find(jsrc)
+            if not old:
+                raise OnlineError("Jellyfin više ne vidi original")
+            self._call("seen", b)
+
+            need, found = [k for k in old if not k.startswith("#")], [0]
+
+            def ready():
+                new = self._find(jdst, term)
+                if not new or (len(new) < len(old) and self.kind == "movie"):
+                    self._call("seen", b)
+                found[0] = sum(k in new for k in need)
+                if self.kind == "series":
+                    f["wait"] = f"Jellyfin je našao {found[0]} od {len(need)} stavki"
+                return new if found[0] == len(need) else None
+            new = self._wait_jf(dst, "Created", ready, self._w("Jellyfin nije našao kopiju filma", "Jellyfin nije našao cijelu kopiju serije"),
+                                lambda: found[0])
+            f.pop("wait", None)
+            pairs = [(old[k], new[k]) for k in sorted(old) if k in new]      # serija je prva, jer je njezin ključ prazan
+            f["old_ids"] = [o["Id"] for o in old.values()]
+            self._step(f, "marks")
+            marks = self._marks(pairs, f)
+            self._lists(pairs, f)
+            f["marks"] = marks
+            self._step(f, "radarr")
+            undo = self._arr_move(op, f, pairs)
+            try:
+                self._step(f, "trash")
+                while self._watching(folder):
+                    time.sleep(self.WAIT)
+                self._same_files(src, dst)
+                f["removing"] = True
+                self._remove_source(op, f, src, b)
+            except Exception:
+                if not f.get("moved"):
+                    f["removing"] = False
+                if undo and not f.get("moved"):
+                    try:
+                        undo()
+                        f["notes"].append(f"{app} je vraćen na staru putanju")
+                    except Exception as e:
+                        f["notes"].append(f"{app} NIJE vraćen na staru putanju: {e}")
+                raise
+        self._relocate(op, folder)
+        # original je maknut: pričekaj da ga Jellyfin zaboravi, pa još jednom provjeri oznake
+        ids = set(f.get("old_ids") or [m["old"] for m in f.get("marks") or []])
+        try:
+            self._wait_jf(src, "Deleted", lambda: not any(i["Id"] in ids for i in self._find(jsrc, term).values()),
+                          "Jellyfin još prikazuje i staro mjesto")
+        except OnlineError as e:
+            f["notes"].append(str(e))
+        self._recheck(f)
+        self._recheck_lists(f)
+        for k in ("marks", "sets", "old_ids"):
+            f.pop(k, None)
+
+    # ------------------------------------------------------- oznake gledanja ---
+    @staticmethod
+    def _ud(uid, iid):
+        try:
+            d = JF.req("GET", f"/Users/{uid}/Items/{iid}", timeout=30) or {}
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 403, 404):
+                return None      # korisnik nema pristup toj biblioteci
+            raise
+        u = d.get("UserData") or {}
+        return {k: u.get(k) for k in _UD_KEYS}
+
+    def _uds(self, uid, ids):
+        """Oznake jednog korisnika za više stavki; None gdje nema pristupa."""
+        out = {}
+        for n in range(0, len(ids), 100) if len(ids) > 1 else ():
+            r = JF.req("GET", f"/Users/{uid}/Items", {"Ids": ",".join(ids[n:n + 100]), "EnableUserData": "true", "EnableImages": "false",
+                                                      "EnableTotalRecordCount": "false"}, timeout=90) or {}
+            for i in r.get("Items") or []:
+                if i.get("UserData"):
+                    out[i["Id"]] = {k: i["UserData"].get(k) for k in _UD_KEYS}
+        for i in ids:
+            if i not in out:
+                out[i] = self._ud(uid, i)
+        return out
+
+    @staticmethod
+    def _ud_same(a, b):
+        if set(a) == {"IsFavorite"}:        # serija i sezona: ostalo Jellyfin sam zbroji iz epizoda
+            return bool(a["IsFavorite"]) == bool(b["IsFavorite"])
+        return (bool(a["Played"]) == bool(b["Played"]) and (a["PlayCount"] or 0) == (b["PlayCount"] or 0)
+                and (a["PlaybackPositionTicks"] or 0) == (b["PlaybackPositionTicks"] or 0)
+                and bool(a["IsFavorite"]) == bool(b["IsFavorite"])
+                and (a["LastPlayedDate"] or "")[:19] == (b["LastPlayedDate"] or "")[:19])
+
+    def _apply(self, uid, iid, ud):
+        BK._set_userdata(uid, iid, {k: v for k, v in ud.items() if v is not None})
+        return self._ud_same(ud, self._ud(uid, iid) or dict.fromkeys(_UD_KEYS))
+
+    def _marks(self, pairs, f):
+        out = []
+        users = JF.req("GET", "/Users") or []
+        for n, u in enumerate(users):
+            uid = u["Id"]
+            if len(pairs) > 1:
+                f["wait"] = f"oznake gledanja, korisnik {n + 1} od {len(users)}"
+            if self._ud(uid, pairs[0][0]["Id"]) is None:
+                continue             # korisnik nema pristup toj biblioteci
+            a_all = self._uds(uid, [o["Id"] for o, _ in pairs])
+            n_all = self._uds(uid, [x["Id"] for _, x in pairs])
+            for old, new in pairs:
+                a, b = a_all[old["Id"]], n_all[new["Id"]]
+                if a is None:
+                    continue
+                if b is None:
+                    f["notes"].append(f"{u['Name']} nema pristup novom mjestu {self._w('filma', 'serije')}")
+                    break
+                if old.get("Type") in ("Series", "Season"):
+                    a = {"IsFavorite": bool(a["IsFavorite"])}
+                if not self._ud_same(a, b) and not self._apply(uid, new["Id"], a):
+                    raise OnlineError(f"Oznake gledanja nisu prenesene za korisnika {u['Name']}")
+                if any(a.values()):
+                    out.append({"uid": uid, "old": old["Id"], "new": new["Id"], "ud": a})
+        f.pop("wait", None)
+        admin = next(u["Id"] for u in users if (u.get("Policy") or {}).get("IsAdministrator"))
+        bad = None
+        for old, new in pairs:
+            a, b = (old.get("DateCreated") or "")[:19], (new.get("DateCreated") or "")[:19]
+            if a and a != b and (old.get("Type") != "Season" or new.get("Path")):
+                try:
+                    self._set_date(admin, new["Id"], old["DateCreated"])
+                except Exception as e:
+                    bad = bad or e
+        if bad:
+            f["notes"].append(f"Datum dodavanja nije prenesen: {bad}")
+        return out
+
+    @staticmethod
+    def _set_date(admin, iid, date):
+        d = JF.req("GET", f"/Users/{admin}/Items/{iid}")
+        d["DateCreated"] = date
+        JF.req("POST", f"/Items/{iid}", None, d)
+
+    def _recheck(self, f):
+        bad, by = 0, {}
+        for m in f.get("marks") or []:
+            by.setdefault(m["uid"], []).append(m)
+        for uid, ms in by.items():
+            now = self._uds(uid, [m["new"] for m in ms])
+            for m in ms:
+                n = now[m["new"]]
+                if n is None or self._ud_same(m["ud"], n):
+                    continue
+                if (n["LastPlayedDate"] or "") > (m["ud"].get("LastPlayedDate") or "") and len(m["ud"]) > 1:
+                    continue     # gledano u međuvremenu, novije vrijedi
+                if not self._apply(uid, m["new"], m["ud"]):
+                    bad += 1
+        if bad:
+            f["notes"].append(f"Oznake gledanja nisu potvrđene, stavki: {bad}")
+
+    @staticmethod
+    def _members(cid):
+        """Stavke kolekcije. Bez korisnika Jellyfin za svaku kolekciju vrati prazan popis, zato pitamo kao administrator."""
+        admin = next(u["Id"] for u in JF.req("GET", "/Users") or [] if (u.get("Policy") or {}).get("IsAdministrator"))
+        r = JF.req("GET", f"/Users/{admin}/Items", {"ParentId": cid, "EnableImages": "false"}) or {}
+        return {i["Id"] for i in r.get("Items") or []}
+
+    def _lists(self, pairs, f):
+        """Kolekcije i playliste vežu se uz stavku, pa novu dodaj svugdje gdje je stara."""
+        try:
+            if self._sets is None:
+                s = []
+                for c in (JF.req("GET", "/Items", {"Recursive": "true", "IncludeItemTypes": "BoxSet"}) or {}).get("Items") or []:
+                    s.append((f"/Collections/{c['Id']}/Items", {}, self._members(c["Id"])))
+                seen = set()
+                for u in JF.req("GET", "/Users") or []:
+                    r = JF.req("GET", f"/Users/{u['Id']}/Items", {"Recursive": "true", "IncludeItemTypes": "Playlist"}) or {}
+                    for p in r.get("Items") or []:
+                        if p["Id"] not in seen:
+                            seen.add(p["Id"])
+                            x = JF.req("GET", f"/Playlists/{p['Id']}/Items", {"userId": u["Id"]}) or {}
+                            s.append((f"/Playlists/{p['Id']}/Items", {"userId": u["Id"]}, {i["Id"] for i in x.get("Items") or []}))
+                self._sets = s
+            for path, q, ids in self._sets:
+                for old, new in pairs:
+                    if old["Id"] not in ids:
+                        continue
+                    f.setdefault("sets", []).append([path, q, new["Id"]])
+                    if new["Id"] not in ids:
+                        JF.req("POST", path, {**q, "ids": new["Id"]})
+                        ids.add(new["Id"])
+        except Exception as e:
+            f["notes"].append(f"Kolekcije ili playliste nisu do kraja prenesene: {e}")
+
+    def _recheck_lists(self, f):
+        """Dok film postoji na oba mjesta, Jellyfin ili drugi alat iz kolekcije može maknuti novu stavku. Zato
+        se na kraju provjeri svaka u kojoj je film bio i vrati gdje nedostaje, dok dvaput zaredom ne bude sve tu."""
+        left, good = f.get("sets") or [], 0
+        for _ in range(8):
+            if not left or good == 2:
+                return
+            miss = []
+            for path, q, iid in left:
+                try:
+                    if path.startswith("/Collections/"):
+                        have = self._members(path.split("/")[2])
+                    else:
+                        have = {i["Id"] for i in (JF.req("GET", path, q) or {}).get("Items") or []}
+                    if iid not in have:
+                        miss.append(path)
+                        JF.req("POST", path, {**q, "ids": iid})
+                except Exception as e:
+                    dbg(f"Online Storage: provjera kolekcije {path} - {e}")
+                    miss.append(path)
+            good = 0 if miss else good + 1
+            time.sleep(self.WAIT)
+        if good < 2:
+            f["notes"].append(f"{self._w('Film', 'Serija')} nije u svim starim kolekcijama ili playlistama, nedostaje: {len(miss)}")
+
+    # ------------------------------------------------------- Radarr i Sonarr ---
+    def _arr_move(self, op, f, pairs):
+        app, res, cmd, key, pid = self._w(("radarr", "movie", "RescanMovie", "movieId", "tmdb"),
+                                          ("sonarr", "series", "RescanSeries", "seriesId", "tvdb"))
+        nm = app.capitalize()
+        st = self.load()
+        if not (st[app + "_url"] and st[app + "_key"]):
+            f["notes"].append(f"{nm} nije podešen, preskočeno")
+            return None
+        # kod serije vrijedi samo oznaka same serije, jer epizode imaju svoje
+        src = [o for o, _ in pairs if self.kind == "movie" or o.get("Type") == "Series"]
+        xid = next((str(v) for o in src for k, v in (o.get("ProviderIds") or {}).items() if k.lower() == pid), None)
+
+        def pick(ms):
+            return next((x for x in ms or [] if os.path.basename((x.get("path") or "").rstrip("/")) == f["folder"]), None)
+        m = pick(self._arr(app, "GET", f"/{res}?{pid}Id={urllib.parse.quote(xid)}")) if xid else None
+        m = m or (pick(self._arr(app, "GET", f"/{res}")) if not xid or self.kind == "series" else None)
+        if not m:
+            f["notes"].append(self._w("Filma nema u Radarru", "Serije nema u Sonarru"))
+            return None
+        a, b = self._side(0), self._side(1)
+        rel = os.path.relpath(b, a) if op == "up" else os.path.relpath(a, b)
+        path = m["path"].rstrip("/")
+        if os.path.basename(os.path.dirname(path)) == os.path.basename(b if op == "up" else a):
+            return None            # već je na novoj putanji (nastavak prekinutog posla)
+
+        def files(x):
+            return int(bool(x.get("hasFile"))) if self.kind == "movie" else (x.get("statistics") or {}).get("episodeFileCount") or 0
+        had = files(self._arr(app, "GET", f"/{res}/{m['id']}") or {})
+        self._arr_path(app, res, m["id"], os.path.normpath(os.path.join(os.path.dirname(path), rel, os.path.basename(path))))
+
+        def rescan():
+            c = self._arr(app, "POST", "/command", {"name": cmd, key: m["id"]}) or {}
+            for _ in range(60):
+                s = (self._arr(app, "GET", f"/command/{c.get('id')}") or {}).get("status")
+                if s in ("completed", "failed", "aborted"):
+                    break
+                time.sleep(min(2, self.WAIT))
+
+        def undo():
+            # bez novog čitanja mape mislio bi da datoteka nema, pa bi ih mogao ponovno preuzimati
+            self._arr_path(app, res, m["id"], path)
+            self._so["at"] = 0
+            if had:
+                rescan()
+        try:
+            t0 = time.time()
+            while had:
+                rescan()
+                if files(self._arr(app, "GET", f"/{res}/{m['id']}") or {}) >= had:
+                    break
+                if time.time() - t0 > 60 * self.WAIT:
+                    raise OnlineError(f"{nm} na novom mjestu ne vidi {self._w('datoteku filma', 'sve epizode')}")
+                time.sleep(3 * self.WAIT)
+        except Exception:
+            undo()
+            raise
+        self._so["at"] = 0
+        return undo
+
+    def _arr_path(self, app, res, mid, path):
+        m = self._arr(app, "GET", f"/{res}/{mid}")
+        m["path"] = path
+        m.pop("rootFolderPath", None)
+        self._arr(app, "PUT", f"/{res}/{mid}?moveFiles=false", m)
+        if (self._arr(app, "GET", f"/{res}/{mid}") or {}).get("path", "").rstrip("/") != path:
+            raise OnlineError(f"{app.capitalize()} nije prihvatio novu putanju")
+
+    # ----------------------------------------------------------------- kraj ---
+    @staticmethod
+    def _tree(root):
+        out = {}
+        for dp, _, fn in os.walk(root):
+            for x in fn:
+                p = os.path.join(dp, x)
+                out[os.path.relpath(p, root)] = os.path.getsize(p)
+        return out
+
+    # opis i slike Jellyfin smije prepisati čim nađe film, pa se kod njih gleda samo da postoje
+    META = (".nfo", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bif")
+
+    def _same_files(self, src, dst):
+        def core(t):
+            return {k: v for k, v in t.items() if not k.lower().endswith(self.META)}
+        for _ in range(12):      # mrežne mape promjene pokazuju s malim zakašnjenjem
+            a, b = self._tree(src), self._tree(dst)
+            if core(a) and core(a) == core(b) and all(b.get(k) for k in a if a[k]):
+                return
+            time.sleep(self.WAIT * 2)
+        raise OnlineError("Kopija koju vidi JellyClean ne odgovara originalu, original nije maknut")
+
+    def _remove_source(self, op, f, src, b):
+        if op == "up":
+            rp, root = validate_delete_path(src)
+            size, n = tree_size(rp), count_files(rp)
+            # naziv s nastavkom "-online": automatsko pražnjenje kante takve mape preskače
+            dest = os.path.join(root, CFG["trash_name"], self.job["id"] + "-online", f["folder"])
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with self.lock:
+                self._save_job()
+            os.rename(rp, dest)
+            f["moved"] = True
+            forget_path(rp, size, n)
+            log("U kantu (prebačeno online): " + rp)
+        else:
+            self._call("trash", b, timeout=300)
+            f["moved"] = True
+        with self.lock:
+            self._save_job()
+
+    def has_copy(self, path):
+        for kind in ONLINE_KINDS:
+            r = self.roots(kind)
+            sp = self._split(path.rstrip("/") + "/", r[0]) if r else None
+            if sp and os.path.isdir(os.path.join(r[1], sp[0])):
+                return True
+        return False
+
+    def _relocate(self, op, folder):
+        """Popis odmah pokaži na novom mjestu, bez čekanja sljedeće sinkronizacije."""
+        src, dst = self._src(op, folder), self._dst(op, folder)
+        with JF.lock:
+            for i in JF.items.values():
+                if (i["path"] or "").startswith(src + "/"):
+                    i["path"] = dst + i["path"][len(src):]
+            for i in JF.series.values():
+                if i["path"] == src:
+                    i["path"] = dst
+
+
+ONLINE = OnlineTool()
+
+
 def scheduler():
     last_scan = time.time()
     last_purge = 0
@@ -6633,7 +8362,7 @@ def overview():
             "version": APP_VERSION,
             "scan": {"running": SCAN.running, "started": SCAN.started, "finished": SCAN.finished,
                      "duration": SCAN.duration, "error": SCAN.error, "progress": SCAN.progress},
-            "roots": roots, "disks": SCAN.disks, "ext": ext, "categories": cats,
+            "roots": roots, "disks": SCAN.disks, "online": ONLINE.overview(), "ext": ext, "categories": cats,
             "junk": {"count": len(SCAN.junk), "size": sum(j["size"] for j in SCAN.junk)},
             "empty_dirs": len(SCAN.empty_dirs),
             "duplicates": {"count": len(SCAN.duplicates),
@@ -6980,6 +8709,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, "echo 'JellyClean: poveznica je istekla ili nije ispravna - napravi novu u sučelju (Alati → Seerr)' >&2; exit 1\n",
                                   "text/x-shellscript; charset=utf-8")
             return self._send(200, script, "text/x-shellscript; charset=utf-8")
+        if u.path == "/api/online/setup.sh":
+            t = (urllib.parse.parse_qs(u.query).get("t") or [""])[0]
+            try:
+                script = ONLINE.script_for_token(t)
+            except (OnlineError, OSError):
+                script = None
+            if not script:
+                return self._send(403, "echo 'JellyClean: poveznica je istekla ili nije ispravna - napravi novu u sučelju (Online Storage)' >&2; exit 1\n",
+                                  "text/x-shellscript; charset=utf-8")
+            return self._send(200, script, "text/x-shellscript; charset=utf-8")
         if u.path == "/api/servers/bootstrap.sh":
             t = (urllib.parse.parse_qs(u.query).get("t") or [""])[0]
             ent = BOOT_TOKENS.get(t)
@@ -7082,6 +8821,10 @@ class Handler(BaseHTTPRequestHandler):
                 with open(p, "rb") as f:
                     data = f.read()
                 return self._send(200, data, JFB_MIME[ext], [("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")])
+            if u.path == "/api/online":
+                return self._send(200, ONLINE.status())
+            if u.path == "/api/online/job":
+                return self._send(200, {"job": ONLINE.job_status()})
             if u.path == "/api/pve":
                 return self._send(200, PVE.status(check=q.get("check", "1") != "0"))
             if u.path == "/api/pve/migrate":
@@ -7383,6 +9126,24 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, SEERR.restart())
             if u.path == "/api/seerr/revoke":
                 return self._send(200, SEERR.revoke())
+            if u.path == "/api/online/setup":
+                return self._send(200, ONLINE.setup(body, self.headers.get("Host") or f"{CFG['bind']}:{CFG['port']}"))
+            if u.path == "/api/online/options":
+                return self._send(200, ONLINE.set_opts(body))
+            if u.path == "/api/online/verify":
+                return self._send(200, ONLINE.verify())
+            if u.path == "/api/online/revoke":
+                return self._send(200, ONLINE.revoke())
+            if u.path == "/api/online/test":
+                return self._send(200, ONLINE.test(body.get("what")))
+            if u.path == "/api/online/start":
+                return self._send(200, {"job": ONLINE.start(body.get("op"), body.get("folders"), body.get("kind") or "movie")})
+            if u.path == "/api/online/cancel":
+                return self._send(200, {"job": ONLINE.cancel()})
+            if u.path == "/api/online/drop":
+                return self._send(200, {"job": ONLINE.drop(body.get("folder"))})
+            if u.path == "/api/online/trash/empty":
+                return self._send(200, ONLINE.trash_empty())
             if u.path == "/api/pve/setup":
                 host = self.headers.get("Host") or f"{CFG['bind']}:{CFG['port']}"
                 return self._send(200, PVE.setup(body.get("host"), body.get("port"), host))
@@ -7463,9 +9224,14 @@ def main():
         log("  UPOZORENJE: prijava nije postavljena - sučelje je bez lozinke (postavi je u sučelju: Račun)")
     else:
         log(f"  prijava: {AUTH.user()} ({'promijenjena u sučelju' if AUTH.d['source'] == 'file' else 'iz /etc/jellyclean.env'})")
+    for sv in SERVERS.all():
+        with use_server(sv):
+            if JF.enabled():
+                JF.load()
     start_scan_bg()
     sync_all_servers(background=True)
     CtxThread(target=scheduler, daemon=True).start()
+    ONLINE.resume()
     srv = ThreadingHTTPServer((CFG["bind"], CFG["port"]), Handler)
     srv.daemon_threads = True
     try:

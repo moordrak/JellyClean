@@ -357,6 +357,21 @@ header{gap:12px}
 .st-exp label:hover{background:rgba(255,255,255,.04)}
 .st-exp{max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px;margin-bottom:6px}
 a.btn{text-decoration:none;display:inline-block}
+/* ---- online storage ---- */
+.on-tabs{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.on-tabs button{background:var(--panel2);border:0;color:var(--muted);padding:7px 14px;cursor:pointer;font:inherit}
+.on-tabs button.on{background:rgba(0,164,220,.2);color:var(--text)}
+.on-top{display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}
+.on-top .big{font-variant-numeric:tabular-nums}
+.on-film{border-top:1px solid var(--line);padding:10px 0 2px;margin-top:10px}
+.on-film .h{display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
+.on-film .r{margin-left:auto;color:var(--muted);font-variant-numeric:tabular-nums;font-size:13px}
+.on-steps{display:flex;gap:4px 14px;flex-wrap:wrap;font-size:12.5px;color:var(--muted);margin:4px 0}
+.on-steps .ok{color:var(--ok)}.on-steps .now{color:var(--text);font-weight:600}.on-steps .bad{color:var(--bad)}
+.on-set{display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:14px}
+.on-set .sr-form{grid-template-columns:150px 1fr}
+.on-set input,.on-set select{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:7px 9px;border-radius:7px;font:inherit}
+@media (max-width:640px){.on-set{grid-template-columns:1fr}.on-set .sr-form{grid-template-columns:1fr}.on-h{display:none}#on-card{overflow-x:auto}.layout main,#tab-online{min-width:0}#on-table td,#on-table th{padding:7px 5px}.on-film .r{margin-left:0;width:100%}}
 </style>
 </head>
 <body>
@@ -385,6 +400,7 @@ a.btn{text-decoration:none;display:inline-block}
     <button data-tab="files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h11M4 18h6"/></svg><span>Najveće datoteke</span></button>
     <button data-tab="junk"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg><span>Smeće i duplikati</span></button>
     <button data-tab="trash"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg><span>Kanta</span></button>
+    <button data-tab="online" title="Prebacivanje filmova i serija između NAS-a i online pohrane"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 8.5a4.8 4.8 0 0 1 0 9.5h-1M12 21v-8M9 15.5l3-3 3 3"/></svg><span>Online Storage</span></button>
     <div class="nav-h">Jellyfin</div>
     <button data-tab="jellyfin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5.5v13a1 1 0 0 0 1.5.9l10-6.5a1 1 0 0 0 0-1.7l-10-6.5A1 1 0 0 0 8 5.5z"/></svg><span>Biblioteke</span></button>
     <button data-tab="paths"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M8.5 18H15a3 3 0 0 0 0-6H9a3 3 0 0 1 0-6h6.5"/></svg><span>Provjera putanja</span></button>
@@ -748,6 +764,26 @@ a.btn{text-decoration:none;display:inline-block}
   <div id="t-list"></div>
 </section>
 
+<section class="tab" id="tab-online">
+  <div class="tab-head"><h2>Online Storage</h2><p id="on-sub">Ručno prebacivanje filmova i serija između NAS-a i online pohrane</p><div class="spacer"></div><button class="btn" id="on-setbtn">Postavke</button></div>
+  <div id="on-job"></div>
+  <div id="on-note"></div>
+  <div id="on-settings" style="display:none"></div>
+  <div id="on-main">
+    <div class="toolbar">
+      <span class="on-tabs" id="on-kinds" style="display:none"><button data-kind="movie" class="on">Filmovi</button><button data-kind="series">Serije</button></span>
+      <span class="on-tabs" id="on-sides"><button data-side="nas" class="on">Na NAS-u</button><button data-side="online">Online</button></span>
+      <label>Gledanje <select id="on-filter"><option value="0">sve</option><option value="never">nikad gledano</option><option value="183">nije gledano 6 mjeseci</option><option value="365">nije gledano godinu dana</option><option value="730">nije gledano 2 godine</option></select></label>
+      <label>Traži <input id="on-q"></label>
+      <label id="on-blk" style="display:none"><input type="checkbox" id="on-blkc"> prikaži i one koje ne mogu online</label>
+      <span class="sub" id="on-sum"></span>
+    </div>
+    <div class="card" id="on-card" style="padding:0"><table id="on-table"><thead></thead><tbody></tbody></table></div>
+    <div id="on-trash"></div>
+    <div class="sel-bar" id="on-bar"><b id="on-selc"></b><div class="spacer"></div><button class="btn" id="on-clear">Poništi odabir</button><button class="btn primary" id="on-go"></button></div>
+  </div>
+</section>
+
 <div class="sel-bar" id="selbar">
   <b id="sel-count">0</b><span class="muted" id="sel-size"></span>
   <div class="spacer"></div>
@@ -950,7 +986,7 @@ $$('#nav button').forEach(b=>b.onclick=()=>{
   try{ b.scrollIntoView({block:'nearest',inline:'nearest'}); }catch(e){}
 });
 function refreshCurrent(){
-  ({overview:renderOverview, browse:()=>loadDir(browsePath), files:loadFiles, jellyfin:loadJf, junk:loadJunk, trash:loadTrash, jfconfig:()=>loadJc(false), paths:loadPc, enctest:()=>{ loadEt(); loadNvp(); gmStart(); }, servers:loadSv, logs:loadLogs, backup:loadBk, migrate:()=>loadPve(true), seerr:()=>loadSr(true), jfbrand:loadJb}[current]||(()=>{}))();
+  ({overview:renderOverview, browse:()=>loadDir(browsePath), files:loadFiles, jellyfin:loadJf, junk:loadJunk, trash:loadTrash, online:loadOn, jfconfig:()=>loadJc(false), paths:loadPc, enctest:()=>{ loadEt(); loadNvp(); gmStart(); }, servers:loadSv, logs:loadLogs, backup:loadBk, migrate:()=>loadPve(true), seerr:()=>loadSr(true), jfbrand:loadJb}[current]||(()=>{}))();
 }
 
 // ---------------- pregled ----------------
@@ -970,6 +1006,14 @@ async function loadOverview(){
   if(current==='overview') renderOverview();
   return OV;
 }
+function ovOnline(o){
+  if(!o) return '';
+  const h=`<h3>Online pohrana${o.name?` · ${esc(o.name)}`:''}</h3>`, go='class="card" style="cursor:pointer" data-tabgo="online"';
+  if(!o.total) return `<div ${go}>${h}<div class="sub">${o.error?esc(o.error):'Učitavam…'}</div></div>`;
+  const p=o.used/o.total*100;
+  return `<div ${go}>${h}<div class="big">${fmt(o.free)} <span class="sub">slobodno</span></div>
+    <div class="bar ${p>90?'bad':p>80?'warn':''}"><i style="width:${p.toFixed(1)}%"></i></div><div class="sub">${fmt(o.used)} od ${fmt(o.total)} zauzeto (${p.toFixed(1)}%)${o.error?` · <span style="color:var(--warn)">${esc(o.error)}</span>`:''}</div></div>`;
+}
 function renderOverview(){
   if(!OV) return;
   const notes=[];
@@ -983,7 +1027,7 @@ function renderOverview(){
     const p = d.used/d.total*100, cls = p>90?'bad':p>80?'warn':'';
     return `<div class="card"><h3>Disk · ${esc(d.roots.join(', '))}</h3><div class="big">${fmt(d.free)} <span class="sub">slobodno</span></div>
       <div class="bar ${cls}"><i style="width:${p.toFixed(1)}%"></i></div><div class="sub">${fmt(d.used)} od ${fmt(d.total)} zauzeto (${p.toFixed(1)}%)</div></div>`;
-  }).join('') || '<div class="card empty">Nema podataka o disku</div>';
+  }).join('') + ovOnline(OV.online) || '<div class="card empty">Nema podataka o disku</div>';
   const media = OV.roots.filter(r=>r.kind==='media');
   const maxM = Math.max(1,...media.map(r=>r.size));
   $('#ov-roots').innerHTML = media.map(r=>{
@@ -1077,7 +1121,8 @@ let JFST_T=null, JF_WAS_RUNNING=false;
 function jfElapsed(iso){ if(!iso) return ''; const s=Math.max(0,Math.round((Date.now()-new Date(iso).getTime())/1000)); return s<60?`${s} s`:`${Math.floor(s/60)} min ${s%60} s`; }
 function jfProgFrac(p){
   if(!p) return 0;
-  if(p.phase==='users' && p.users) return 0.9*((p.user-1) + (p.total? Math.min(1,p.done/p.total) : 0))/p.users;
+  if(p.phase==='items') return 0.3*((p.user-1) + (p.total? Math.min(1,p.done/p.total) : 0))/(p.users||1);
+  if(p.phase==='users' && p.users) return 0.3+0.6*(p.user-1)/p.users;
   if(p.phase==='disk') return 0.9 + 0.08*(p.total? p.done/p.total : 0);
   if(p.phase==='series') return 0.98;
   return 0.01;
@@ -1085,7 +1130,8 @@ function jfProgFrac(p){
 function jfProgText(p){
   if(!p) return 'sinkroniziram…';
   const n=x=>Number(x||0).toLocaleString('hr-HR');
-  if(p.phase==='users') return `korisnik ${p.user}/${p.users} (${esc(p.user_name||'')}): ${p.total?n(p.done)+' / '+n(p.total)+' stavki':'dohvaćam prvu stranicu…'} · ukupno ${n(p.unique)} različitih`;
+  if(p.phase==='items') return p.total?`popis naslova: ${n(p.done)} / ${n(p.total)}`:'popis naslova…';
+  if(p.phase==='users') return `oznake gledanja, korisnik ${p.user}/${p.users} (${esc(p.user_name||'')})`;
   if(p.phase==='disk') return `provjera datoteka na disku: ${n(p.done)} / ${n(p.total)}`;
   if(p.phase==='series') return 'slaganje serija i sezona…';
   return 'povezivanje s Jellyfinom, popis korisnika i biblioteka…';
@@ -1098,7 +1144,7 @@ function renderJfStatus(st){
     const p=st.progress, f=jfProgFrac(p);
     box.innerHTML = `<div class="note"><b>Sinkronizacija s Jellyfinom u tijeku</b> · ${jfProgText(p)} · traje ${jfElapsed(p&&p.started)}${st.last_duration?` (prošli put ${Math.round(st.last_duration)} s)`:''}
       <div class="bar"><i style="width:${(f*100).toFixed(1)}%"></i></div>
-      <div class="sub">JellyClean za svakog korisnika dohvaća sve filmove i epizode s podacima o gledanju, zatim provjerava datoteke na disku. Popis ispod osvježit će se sam kad završi.</div></div>`;
+      <div class="sub">JellyClean pročita popis filmova i epizoda, zatim za svakog korisnika samo ono što je gledao, i na kraju provjeri datoteke na disku. U bazu upisuje samo promjene. Popis ispod osvježit će se sam kad završi.</div></div>`;
   } else {
     box.innerHTML = st.synced ? `<div class="sub" style="margin-bottom:10px">Zadnja sinkronizacija: ${new Date(st.synced).toLocaleString('hr-HR')}${st.last_duration?` · trajala ${Math.round(st.last_duration)} s`:''} · ${Number(st.items).toLocaleString('hr-HR')} stavki, ${st.series} serija</div>` : '';
   }
@@ -1316,8 +1362,8 @@ async function loadTrash(){
   $('#t-sum').textContent = `${d.batches.length} brisanja · ${fmt(total)}`;
   $('#t-empty-all').disabled = !d.batches.length;
   $('#t-list').innerHTML = d.batches.map(b=>`<div class="card" style="margin-bottom:12px;padding:0">
-    <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)"><b>${esc(b.root)}</b><span class="muted">${esc(b.batch.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/,'$3.$2.$1. $4:$5'))}</span>
-      ${b.age_days!=null&&d.trash_days>0?`<span class="pill">auto-brisanje za ${Math.max(0,Math.ceil(d.trash_days-b.age_days))} d</span>`:''}<div class="spacer"></div><b>${fmt(b.size)}</b>
+    <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)"><b>${esc(b.root)}</b><span class="muted">${esc(b.batch.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/,'$3.$2.$1. $4:$5').replace(/-online$/,''))}</span>
+      ${/-online$/.test(b.batch)?'<span class="pill ok">prebačeno online · prazniš sam</span>':''}${b.age_days!=null&&d.trash_days>0?`<span class="pill">auto-brisanje za ${Math.max(0,Math.ceil(d.trash_days-b.age_days))} d</span>`:''}<div class="spacer"></div><b>${fmt(b.size)}</b>
       <button class="btn danger" data-empty="${esc(b.path)}">Obriši trajno</button></div>
     <table>${b.items.map(i=>`<tr><td class="path">${esc(i.original)}</td><td class="num">${fmt(i.size)}</td><td style="width:110px"><button class="btn" data-restore="${esc(i.path)}" ${i.exists_original?'disabled title="Na originalnoj lokaciji već nešto postoji"':''}>Vrati</button></td></tr>`).join('')}</table></div>`).join('') || '<div class="card empty">Kanta je prazna</div>';
   $$('[data-restore]').forEach(b=>b.onclick=async()=>{ try{ const r=await api('/api/trash/restore',{path:b.dataset.restore}); toast('Vraćeno: '+r.restored); loadTrash(); loadOverview(); }catch(e){ toast(e.message,true) } });
@@ -2705,6 +2751,180 @@ async function srAct(path, btn, label, msg){
 $('#sr-apply').onclick=e=>srAct('/api/seerr/apply',e.target,'Primjenjujem…',r=>r.restarted?'Primijenjeno, Seerr je restartan (pričekaj desetak sekundi)':'Primijenjeno - osvježi Seerr u pregledniku');
 $('#sr-restart').onclick=e=>srAct('/api/seerr/restart',e.target,'Restartam…',()=>'Seerr je restartan');
 $('#sr-remove').onclick=e=>{ if(!confirm('Ukloniti prilagodbu iz Seerra? Vraća se izvorni logotip i prijava, a Seerr se restarta.')) return; srAct('/api/seerr/remove',e.target,'Uklanjam…',()=>'Prilagodba je uklonjena'); };
+
+// ---------------- mediji: online storage ----------------
+let ON=null, ON_KIND='movie', ON_SIDE='nas', ON_SORT={key:'size',dir:-1}, ON_SEL=new Set(), ON_MAX=200, ON_SET=false, ON_T=null, ON_RT=null, ON_BUSY=false;
+const ON_STEP=[['check','provjera'],['copy','kopiranje'],['compare','usporedba'],['jellyfin','Jellyfin'],['marks','oznake'],['radarr','Radarr'],['trash','Kanta']];
+const onL=()=>ON_KIND==='series'?ON.series:ON;
+const mbit=b=>Math.round(b*8/1e6)+' Mbit/s';
+const dur=s=>s==null?'':s<60?Math.round(s)+' s':s<3600?Math.floor(s/60)+' min '+(s<600?Math.round(s%60)+' s':''):Math.floor(s/3600)+' h '+Math.round(s%3600/60)+' min';
+const onFilms=n=>n+(n%10===1&&n%100!==11?' film':n%10>1&&n%10<5&&(n%100<12||n%100>14)?' filma':' filmova');
+const onSer=n=>n+(n%10===1&&n%100!==11?' serija':n%10>1&&n%10<5&&(n%100<12||n%100>14)?' serije':' serija');
+const onN=(n,k=ON_KIND)=>k==='series'?onSer(n):onFilms(n);
+const onRun=()=>!!(ON&&ON.job&&!ON.job.finished);
+async function loadOn(){
+  if(ON_BUSY) return; ON_BUSY=true;
+  if(!ON) $('#on-note').innerHTML='<div class="sub">Učitavam…</div>';
+  try{ ON=await api('/api/online'); }catch(e){ ON_BUSY=false; return toast(e.message,true); }
+  ON_BUSY=false; renderOn(); if(onRun()) onPoll();
+  clearTimeout(ON_RT); if(ON.reading) ON_RT=setTimeout(()=>{ if(current==='online'&&!ON_SET) loadOn(); },8000);
+}
+async function onPoll(){
+  clearTimeout(ON_T); if(current!=='online') return;
+  try{ const was=onRun(); ON.job=(await api('/api/online/job')).job; renderOnJob(); if(was&&!onRun()) return loadOn(); const n=ON.job?ON.job.films.filter(f=>f.state==='done').length:0; if(n!==ON.done0){ ON.done0=n; if(n){ const d=ON.job; ON=await api('/api/online'); ON.job=ON.job||d; ON.done0=n; renderOn(); } } }catch(e){}
+  if(onRun()) ON_T=setTimeout(onPoll,1000);
+}
+function renderOn(){
+  const c=ON.cfg, a=ON.about&&ON.about.remote, nm=c.name||'pohrana';
+  $('#on-sub').innerHTML = ON.state==='none' ? 'Ručno prebacivanje filmova i serija između NAS-a i online pohrane'
+    : `<b>${esc(nm)}</b>${a&&a.total?` · slobodno ${fmt(a.free)} od ${fmt(a.total)}`:''} · ${onFilms(ON.online.length)}${ON.series.on?', '+onSer(ON.series.online.length):''}`;
+  let n='';
+  if(ON.state==='none') n='<div class="note">Online pohrana još nije spojena. Otvori <b>Postavke</b> i postavi pristup NAS-u.</div>';
+  else if(ON.state!=='ok') n=`<div class="note warn">${esc(ON.message)}</div>`;
+  if(ON.reading) n+=`<div class="note">JellyClean još čita popis iz Jellyfina${ON.reading.users?` (korisnik ${ON.reading.user} od ${ON.reading.users})`:''}. Popis se pojavi sam čim završi.</div>`;
+  if(ON.jf_error) n+=`<div class="note warn">Popis nije učitan iz Jellyfina: ${esc(ON.jf_error)}</div>`;
+  if(!ON.allow) n+='<div class="note warn">Izmjene su isključene (ALLOW_DELETE=false).</div>';
+  if(ON.tracearr.error) n+=`<div class="note warn">Statistika gledanja je samo iz Jellyfina. ${esc(ON.tracearr.error)}</div>`;
+  if(ON.series.error) n+=`<div class="note warn">Dok Sonarr ne odgovara, serije se ne mogu prebaciti online. ${esc(ON.series.error)}</div>`;
+  $('#on-note').innerHTML=n;
+  renderOnJob(); renderOnList(); renderOnTrash(); if(ON_SET===true) renderOnSet();
+}
+function onStepsHtml(f,kind){
+  const i=ON_STEP.findIndex(x=>x[0]===f.step), bad=f.state==='failed';
+  return '<div class="on-steps">'+ON_STEP.map(([k,t],n)=>{ if(k==='radarr'&&kind==='series') t='Sonarr';
+    const c=f.state==='done'||n<i?'ok':n===i?(bad?'bad':'now'):''; return `<span class="${c}">${c==='ok'?'✓':c==='bad'?'✕':c==='now'?'●':'○'} ${t}</span>`; }).join('')+'</div>';
+}
+function renderOnJob(){
+  const j=ON.job, box=$('#on-job'); if(!j||ON.hideJob===j.id){ box.innerHTML=''; return; }
+  const run=!j.finished, up=j.op==='up', ok=j.films.filter(f=>f.state==='done').length, bad=j.films.filter(f=>f.state==='failed').length;
+  const pct=j.total?Math.floor(100*j.bytes/j.total):0;
+  let h=`<div class="bk-job ${run?'':bad?'err':'ok'}"><div class="on-top"><b>${run?(j.cancel?'Prekidam…':up?'Prebacujem online':'Vraćam na NAS'):up?'Prebacivanje online je završilo':'Vraćanje na NAS je završilo'}</b><span class="muted">${ok} od ${j.films.length} gotovo</span>`;
+  if(run) h+=`<span class="big">${mbit(j.speed)}</span><span class="muted">veza: ${j.conns}</span><div class="spacer"></div><button class="btn danger" id="on-cancel" ${j.cancel?'disabled':''}>Prekini</button>`;
+  else h+=`<div class="spacer"></div><button class="btn" id="on-hide">Zatvori</button>`;
+  h+='</div>';
+  if(run) h+=`<div class="bar"><i style="width:${pct}%"></i></div><div class="sub">${pct} % · ${fmt(j.bytes)} od ${fmt(j.total)}${j.eta!=null?` · kopiranje još oko ${dur(j.eta)}`:''}</div>`;
+  if(j.live_error) h+=`<div class="note warn" style="margin-top:8px">${esc(j.live_error)}</div>`;
+  for(const f of j.films){
+    const l=f.live; let r='', b='';
+    if(f.state==='running'){
+      if(f.step==='copy'&&l){ const p=l.size?Math.floor(100*l.bytes/l.size):0; r=`${p} % · ${fmt(l.bytes)} od ${fmt(l.size)} · ${mbit(l.speed)}`; b=`<div class="bar"><i style="width:${p}%"></i></div>`; }
+      else if(f.step==='compare'&&l){ r=`usporedba ${l.pct} %`; b=`<div class="bar"><i style="width:${l.pct}%"></i></div>`; }
+      else r=esc(f.wait||(f.step==='jellyfin'?'čekam Jellyfin':'u tijeku'));
+    } else if(f.state==='done') r=`${fmt(f.size)}${f.t1&&f.t0?' za '+dur(f.t1-f.t0):''}`;
+    else r={waiting:'čeka',cancelled:'prekinuto',skipped:'preskočeno',failed:'nije uspjelo'}[f.state]||'';
+    h+=`<div class="on-film"><div class="h"><b>${f.state==='done'?'<span style="color:var(--ok)">✓</span> ':f.state==='failed'?'<span style="color:var(--bad)">✕</span> ':''}${esc(f.name)}${f.year?` (${f.year})`:''}</b><span class="r">${r}</span></div>${b}${f.state==='running'||f.state==='failed'?onStepsHtml(f,j.kind):''}`;
+    if(f.error) h+=`<div class="sub" style="color:${f.state==='failed'?'var(--bad)':'var(--warn)'}">${esc(f.error)}${f.state==='failed'?' Original je ostao na mjestu.':''}</div>`;
+    if(f.notes&&f.notes.length) h+=`<div class="sub">${f.notes.map(esc).join(' · ')}</div>`;
+    if(!run&&f.copy_left) h+=`<div class="toolbar" style="margin:6px 0"><button class="btn" data-onretry="${esc(f.folder)}">Pokušaj ponovo</button><button class="btn danger" data-ondrop="${esc(f.folder)}">Obriši kopiju</button></div>`;
+    h+='</div>';
+  }
+  box.innerHTML=h+'</div>';
+  const c=$('#on-cancel'); if(c) c.onclick=async()=>{ if(!confirm('Prekinuti? Nedovršene kopije se brišu, originali ostaju. Ono čemu su kopiranje i usporedba već gotovi dovršava se do kraja.')) return; try{ ON.job=(await api('/api/online/cancel',{})).job; renderOnJob(); }catch(e){ toast(e.message,true); } };
+  const d=$('#on-hide'); if(d) d.onclick=()=>{ ON.hideJob=j.id; renderOnJob(); };
+  $$('[data-onretry]').forEach(x=>x.onclick=()=>onStart(j.op,[x.dataset.onretry],j.kind||'movie'));
+  $$('[data-ondrop]').forEach(x=>x.onclick=async()=>{ if(!confirm('Obrisati kopiju? Original ostaje na mjestu.')) return; x.disabled=true; try{ ON.job=(await api('/api/online/drop',{folder:x.dataset.ondrop})).job; toast('Kopija je obrisana'); loadOn(); }catch(e){ toast(e.message,true); x.disabled=false; } });
+}
+const onHid=r=>ON_KIND==='series'&&ON_SIDE==='nas'&&r.block&&!$('#on-blkc').checked;
+function onRows(){
+  const q=$('#on-q').value.trim().toLowerCase(), f=$('#on-filter').value, {key,dir}=ON_SORT;
+  return onL()[ON_SIDE].filter(r=>!onHid(r)).filter(r=>(!q||(r.name+' '+r.folder).toLowerCase().includes(q)) && (f==='0'||(f==='never'?!r.last&&!r.plays&&!r.viewers&&!r.started:(!r.last||ago(r.last)>=Number(f)))))
+    .sort((a,b)=>{ let x=a[key]??'', y=b[key]??''; if(typeof x==='string'||typeof y==='string'){ return dir*String(x).localeCompare(String(y),'hr'); } return dir*(x-y); });
+}
+function onLast(r){ if(r.last) return `${fdate(r.last)}`; return r.plays||r.viewers||r.started?'<span class="muted">datum nepoznat</span>':'<span class="muted">nikad</span>'; }
+function renderOnList(){
+  const rows=onRows(), H=(k,l,n)=>`<th class="${n||''}" data-onsort="${k}">${l}${ON_SORT.key===k?(ON_SORT.dir>0?' ▲':' ▼'):''}</th>`;
+  const L=onL(), tv=ON_KIND==='series', hid=tv&&ON_SIDE==='nas'?L.nas.filter(r=>r.block).length:0;
+  $('#on-kinds').style.display=ON.series.on?'':'none'; $('#on-blk').style.display=hid?'':'none';
+  $$('#on-kinds button').forEach(b=>b.classList.toggle('on',b.dataset.kind===ON_KIND));
+  $$('#on-sides button').forEach(b=>{ b.classList.toggle('on',b.dataset.side===ON_SIDE); b.textContent=(b.dataset.side==='nas'?'Na NAS-u':'Online')+` (${L[b.dataset.side].length})`; });
+  $('#on-table thead').innerHTML=`<tr><th style="width:30px"></th>${H('name',tv?'Serija':'Film')}${H('size','Veličina','num')}${H('added','Dodan','num on-h')}${H('plays','Gledanja','num')}${H('viewers','Pogledali','num on-h')}${H('last','Zadnje gledanje','num')}</tr>`;
+  $('#on-table tbody').innerHTML=rows.slice(0,ON_MAX).map(r=>`<tr><td><input type="checkbox" data-onf="${esc(r.folder)}" ${ON_SEL.has(r.folder)?'checked':''} ${tv&&ON_SIDE==='nas'&&r.block?'disabled':''}></td><td>${esc(r.name)}${r.year?` <span class="muted">(${r.year})</span>`:''}${tv?` <span class="muted">· ${r.episodes} ep.</span>`:''}${tv&&r.block?` <span class="pill warn">${esc(ON_SIDE==='nas'?r.block:r.block==='još izlazi'?'opet izlazi, vrati na NAS':r.block)}</span>`:''}${r.shared?` <span class="pill warn" title="${fmt(r.shared)} je hard link. Mjesto na NAS-u oslobodi se tek kad obrišeš i torrent.">hard link</span>`:''}</td><td class="num">${fmt(r.size)}</td><td class="num on-h">${fdate(r.added)}</td><td class="num">${r.plays||'–'}</td><td class="num on-h">${r.viewers||'–'}</td><td class="num">${onLast(r)}</td></tr>`).join('')
+    + (rows.length>ON_MAX?`<tr><td></td><td colspan="6"><button class="btn" id="on-more">Prikaži još (${rows.length-ON_MAX})</button></td></tr>`:'') || `<tr><td colspan="7" class="empty">${ON.reading?'Učitavam…':tv?'Nema serija':'Nema filmova'}</td></tr>`;
+  $('#on-sum').textContent=`${onN(rows.length)} · ${fmt(rows.reduce((a,r)=>a+r.size,0))}${hid&&!$('#on-blkc').checked?` · još ${onSer(hid)} ne može online jer izlazi ili nije cijela`:''}`;
+  $$('[data-onsort]').forEach(t=>t.onclick=()=>{ const k=t.dataset.onsort; ON_SORT={key:k,dir:ON_SORT.key===k?-ON_SORT.dir:(k==='name'?1:-1)}; renderOnList(); });
+  $$('[data-onf]').forEach(c=>c.onchange=()=>{ c.checked?ON_SEL.add(c.dataset.onf):ON_SEL.delete(c.dataset.onf); onBar(); });
+  const m=$('#on-more'); if(m) m.onclick=()=>{ ON_MAX+=500; renderOnList(); };
+  onBar();
+}
+function onPicked(){ return onL()[ON_SIDE].filter(r=>ON_SEL.has(r.folder)); }
+function onBar(){
+  const p=onPicked(); $('#on-bar').classList.toggle('show',p.length>0);
+  $('#on-selc').textContent=`Odabrano: ${onN(p.length)} · ${fmt(p.reduce((a,r)=>a+r.size,0))}`;
+  const g=$('#on-go'); g.textContent=ON_SIDE==='nas'?'Prebaci online…':'Vrati na NAS…'; g.disabled=!ON.ready||!ON.allow||onRun(); g.title=onRun()?'Prebacivanje je u tijeku':'';
+}
+$$('#on-sides button').forEach(b=>b.onclick=()=>{ ON_SIDE=b.dataset.side; ON_SEL.clear(); ON_MAX=200; if(ON) renderOnList(); });
+$$('#on-kinds button').forEach(b=>b.onclick=()=>{ ON_KIND=b.dataset.kind; ON_SEL.clear(); ON_MAX=200; if(ON) renderOnList(); });
+$('#on-blkc').onchange=()=>{ if(ON) renderOnList(); };
+$('#on-filter').onchange=$('#on-q').oninput=()=>{ ON_MAX=200; if(ON) renderOnList(); };
+$('#on-clear').onclick=()=>{ ON_SEL.clear(); renderOnList(); };
+$('#on-go').onclick=()=>{
+  const kind=ON_KIND, tv=kind==='series', one=tv?'Svaka serija':'Svaki film', arr=tv?'Sonarru':'Radarru', p=onPicked(), up=ON_SIDE==='nas', sum=p.reduce((a,r)=>a+r.size,0), sh=p.reduce((a,r)=>a+r.shared,0), nm='online pohranu'+(ON.cfg.name?` (${esc(ON.cfg.name)})`:'');
+  const free=up?(ON.about&&ON.about.remote||{}).free:ON.about&&ON.about.local_free;
+  $('#dlg-title').textContent=up?'Prebaci online':'Vrati na NAS';
+  $('#dlg-body').innerHTML=`<p><b>${onN(p.length)}</b>, <b>${fmt(sum)}</b>${free!=null?`. Slobodno na odredištu: ${fmt(free)}`:''}.</p>
+    <div class="note">${up?`${one} se kopira na ${nm} i usporedi s originalom. Zatim se prenesu oznake gledanja${tv?' svake epizode':''} i putanja u ${arr}, a original ide u Kantu. Mjesto na NAS-u oslobodi se tek kad sam isprazniš Kantu.`:`${one} se kopira na NAS i usporedi. Zatim se prenesu oznake gledanja${tv?' svake epizode':''} i putanja u ${arr}, a online kopija ide u kantu na online pohrani, koju prazniš sam.`} Ako nešto ne uspije, original ostaje na mjestu.</div>
+    ${sh?`<div class="note warn"><b>${fmt(sh)}</b> je hard link. Taj dio se neće osloboditi dok ne obrišeš i torrent.</div>`:''}
+    <div class="dlg-list"><table>${p.map(r=>`<tr><td>${esc(r.name)}${r.year?` (${r.year})`:''}</td><td class="num">${fmt(r.size)}</td></tr>`).join('')}</table></div>`;
+  $('#dlg-ok').className='btn primary'; $('#dlg-ok').textContent=up?'Prebaci online':'Vrati na NAS'; $('#dlg-ok').disabled=false;
+  $('#dlg').showModal(); $('#dlg-cancel').onclick=()=>$('#dlg').close();
+  $('#dlg-ok').onclick=async()=>{ $('#dlg-ok').disabled=true; if(await onStart(up?'up':'down',p.map(r=>r.folder),kind)) $('#dlg').close(); else $('#dlg-ok').disabled=false; };
+};
+async function onStart(op,folders,kind='movie'){
+  try{ ON.job=(await api('/api/online/start',{op,folders,kind})).job; ON.hideJob=null; ON_SEL.clear(); renderOnJob(); renderOnList(); onPoll(); scrollTo({top:0,behavior:'smooth'}); return true; }
+  catch(e){ toast(e.message,true); return false; }
+}
+function renderOnTrash(){
+  const t=ON.trash||[], box=$('#on-trash'); if(!t.length){ box.innerHTML=''; return; }
+  box.innerHTML=`<div class="section"><h2>Kanta na online pohrani</h2><div class="card"><div class="toolbar" style="margin:0"><span>${[[t.filter(x=>!x.kind).length,'movie'],[t.filter(x=>x.kind).length,'series']].filter(x=>x[0]).map(x=>onN(...x)).join(', ')} · ${fmt(t.reduce((a,x)=>a+x.size,0))}</span><div class="spacer"></div><button class="btn danger" id="on-te">Obriši trajno</button></div><div class="sub">${t.map(x=>esc(x.path.split('/').slice(1).join('/'))).join(' · ')}</div></div></div>`;
+  $('#on-te').onclick=async()=>{ if(!confirm('Trajno obrisati sve iz kante na online pohrani? Na NAS-u ostaju. Ovo se ne može poništiti.')) return; try{ const r=await api('/api/online/trash/empty',{}); toast('Obrisano '+fmt(r.freed)); loadOn(); }catch(e){ toast(e.message,true); } };
+}
+$('#on-settings').addEventListener('click',e=>{ const c=e.target.closest('[data-copy]'); if(!c) return;
+  const n=$('#'+c.dataset.copy);
+  (navigator.clipboard?navigator.clipboard.writeText(n.textContent):Promise.reject()).then(()=>toast('Kopirano'),()=>{ const r=document.createRange(); r.selectNodeContents(n); const s=getSelection(); s.removeAllRanges(); s.addRange(r); toast('Označeno - kopiraj s Ctrl+C'); });
+});
+$('#on-setbtn').onclick=()=>{ ON_SET=!ON_SET; $('#on-settings').style.display=ON_SET?'':'none'; $('#on-main').style.display=ON_SET?'none':''; $('#on-setbtn').textContent=ON_SET?'Natrag na popis':'Postavke'; if(ON_SET&&ON) renderOnSet(); };
+const onIn=(k,ph,x='')=>`<input id="ons-${k}" value="${esc(ON.cfg[k]||'')}" placeholder="${esc(ph)}" ${x}>`;
+const onKey=k=>`<input id="ons-${k}" type="password" autocomplete="new-password" placeholder="${ON.cfg['has_'+k]?'spremljen - prazno = ostaje isti':'ključ'}">`;
+function renderOnSet(){
+  const c=ON.cfg, v=c.verified;
+  $('#on-settings').innerHTML=`<div class="on-set">
+   <div class="card"><h3>Pristup NAS-u ${ON.state==='ok'?'<span class="pill ok">veza radi</span>':c.host?'<span class="pill warn">veza ne radi</span>':'<span class="pill">nije postavljen</span>'}</h3>
+    <p class="sub">Kopira NAS, a JellyClean mu samo zadaje posao. Ključ JellyCleana smije pokrenuti samo tu jednu skriptu, i samo s adrese JellyCleana. Podaci za prijavu na pohranu ostaju na NAS-u.</p>
+    <div class="sr-form"><span>Naziv pohrane</span>${onIn('name','npr. Moja pohrana')}
+     <span>NAS</span>${onIn('host','192.168.1.20')}<span>SSH port</span><input id="ons-port" type="number" value="${esc(c.port||22)}" style="max-width:100px">
+     <span>Filmovi (JellyClean)</span><select id="ons-local"><option value="">odaberi…</option>${c.roots.map(r=>`<option value="${esc(r.path)}" ${r.path===c.local?'selected':''}>${esc(r.label)} · ${esc(r.path)}</option>`).join('')}</select>
+     <span>Online mapa (JellyClean)</span>${onIn('view','/mnt/nas/media/movies-online')}
+     <span>Filmovi (na NAS-u)</span>${onIn('nas_local','/mnt/user/media/movies')}
+     <span>Online mapa (na NAS-u)</span>${onIn('nas_view','/mnt/user/media/movies-online')}
+     <span>rclone postavke</span>${onIn('rclone_conf','/boot/config/pohrana/rclone.conf')}
+     <span>Pohrana u rcloneu</span>${onIn('remote','pohrana:media/movies')}
+     <span>Vlasnik datoteka</span>${onIn('owner','99:100')}
+     <b style="grid-column:1/-1;margin-top:8px">Serije <span class="pill">nije obavezno</span></b>
+     <span>Serije (JellyClean)</span><select id="ons-tv_local"><option value="">odaberi…</option>${c.roots.map(r=>`<option value="${esc(r.path)}" ${r.path===c.tv_local?'selected':''}>${esc(r.label)} · ${esc(r.path)}</option>`).join('')}</select>
+     <span>Online mapa (JellyClean)</span>${onIn('tv_view','/mnt/nas/media/tv-online')}
+     <span>Serije (na NAS-u)</span>${onIn('tv_nas_local','/mnt/user/media/tv')}
+     <span>Online mapa (na NAS-u)</span>${onIn('tv_nas_view','/mnt/user/media/tv-online')}
+     <span>Pohrana u rcloneu</span>${onIn('tv_remote','pohrana:media/tv')}</div>
+    <div class="toolbar" style="margin:0"><button class="btn primary" id="ons-setup">Postavi pristup</button><button class="btn" id="ons-verify" ${c.host?'':'disabled'}>Provjeri vezu</button><button class="btn danger" id="ons-revoke" ${c.host?'':'disabled'}>Ukloni pristup</button></div>
+    ${v?`<p class="sub">Zadnja uspješna provjera ${fdate(v.at)} · ${esc(v.rclone||'')}${v.view_mounted?'':' · <span style="color:var(--warn)">online mapa na NAS-u nije spojena</span>'}${v.tv&&!v.tv.view_mounted?' · <span style="color:var(--warn)">online mapa za serije nije spojena</span>':''}</p>`:''}<div id="ons-res"></div></div>
+   <div><div class="card"><h3>Prebacivanje</h3><div class="sr-form"><span>Prebacivanja odjednom</span><select id="ons-parallel" style="max-width:100px">${[1,2,3,4].map(n=>`<option ${n===c.parallel?'selected':''}>${n}</option>`).join('')}</select>
+     <span>Ne diraj između</span>${onIn('quiet','npr. 03:55-04:15')}</div><p class="sub">U tom vremenu ne počinje ništa novo i ne miču se originali. Korisno ako se tada usklađuju poslužitelji.</p></div>
+    <div class="card" style="margin-top:14px"><h3>Radarr</h3><p class="sub">Da Radarr zna za novo mjesto filma i ne preuzme ga ponovno.</p><div class="sr-form"><span>Adresa</span>${onIn('radarr_url','https://radarr.primjer.com')}<span>API ključ</span>${onKey('radarr_key')}</div><button class="btn" data-ontest="radarr">Spremi i provjeri</button> <span class="sub" id="ont-radarr"></span></div>
+    <div class="card" style="margin-top:14px"><h3>Sonarr</h3><p class="sub">Isto za serije. Iz Sonarra se vidi i je li serija završena i cijela, jer samo takve idu online.</p><div class="sr-form"><span>Adresa</span>${onIn('sonarr_url','https://sonarr.primjer.com')}<span>API ključ</span>${onKey('sonarr_key')}</div><button class="btn" data-ontest="sonarr">Spremi i provjeri</button> <span class="sub" id="ont-sonarr"></span></div>
+    <div class="card" style="margin-top:14px"><h3>Tracearr <span class="pill">nije obavezno</span></h3><p class="sub">Broj gledanja i zadnje gledanje sa svih poslužitelja. Bez njega se koristi samo Jellyfin.</p><div class="sr-form"><span>Adresa</span>${onIn('tracearr_url','https://tracearr.primjer.com')}<span>API ključ</span>${onKey('tracearr_key')}</div><button class="btn" data-ontest="tracearr">Spremi i provjeri</button> <span class="sub" id="ont-tracearr"></span></div>
+    <div class="toolbar" style="margin:14px 0 0"><button class="btn primary" id="ons-save">Spremi postavke</button></div></div></div>`;
+  const val=()=>{ const o={}; ['name','local','view','nas_local','nas_view','rclone_conf','remote','owner','quiet','radarr_url','tracearr_url','radarr_key','tracearr_key','sonarr_url','sonarr_key','tv_local','tv_view','tv_nas_local','tv_nas_view','tv_remote'].forEach(k=>o[k]=$('#ons-'+k).value.trim()); o.parallel=Number($('#ons-parallel').value); return o; };
+  const save=async()=>{ ON.cfg=await api('/api/online/options',val()); ['radarr_key','tracearr_key','sonarr_key'].forEach(k=>{ const i=$('#ons-'+k); i.value=''; if(ON.cfg['has_'+k]) i.placeholder='spremljen - prazno = ostaje isti'; }); };
+  $('#ons-save').onclick=async()=>{ try{ await save(); toast('Spremljeno'); ON_SET=true; $('#on-setbtn').click(); loadOn(); }catch(e){ toast(e.message,true); } };
+  $$('[data-ontest]').forEach(b=>b.onclick=async()=>{ const o=$('#ont-'+b.dataset.ontest); b.disabled=true; o.textContent='Provjeravam…'; o.style.color='';
+    try{ await save(); o.textContent=(await api('/api/online/test',{what:b.dataset.ontest})).text; o.style.color='var(--ok)'; }catch(e){ o.textContent=e.message; o.style.color='var(--bad)'; } b.disabled=false; });
+  $('#ons-setup').onclick=async()=>{ const b=$('#ons-setup'); b.disabled=true;
+    try{ await save(); const r=await api('/api/online/setup',{host:$('#ons-host').value.trim(),port:$('#ons-port').value});
+      $('#ons-res').innerHTML=`<p>Na NAS-u <b>${esc(r.host)}</b> u terminalu, kao root, pokreni:</p><div class="svb-cmd"><code id="ons-c">${esc(r.command)}</code><button class="btn" data-copy="ons-c">Kopiraj</button></div><p class="sub">Ključ vrijedi samo s adrese <b>${esc(r.ip)}</b>. Poveznica vrijedi ${r.expires_min} min. <a class="nvp-link" href="${esc(r.url)}" target="_blank" rel="noopener">Pogledaj skriptu</a></p>`;
+      $('#ons-verify').disabled=false; }catch(e){ toast(e.message,true); } b.disabled=false; };
+  $('#ons-verify').onclick=async()=>{ const b=$('#ons-verify'); b.disabled=true; b.textContent='Provjeravam…'; try{ await api('/api/online/verify',{}); toast('Veza s NAS-om radi'); await loadOn(); }catch(e){ toast(e.message,true); b.disabled=false; b.textContent='Provjeri vezu'; } };
+  $('#ons-revoke').onclick=async()=>{ if(!confirm('Ukloniti pristup NAS-u? Filmovi i serije ostaju gdje jesu.')) return; try{ const r=await api('/api/online/revoke',{}); toast(r.error?'Uklonjeno ovdje, ali NAS nije odgovorio: '+r.error:'Pristup je uklonjen',!!r.error); loadOn(); }catch(e){ toast(e.message,true); } };
+}
 
 // ---------------- alati: jellyfin izgled ----------------
 let JB=null, JB_OTHER=null;

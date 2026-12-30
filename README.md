@@ -243,6 +243,26 @@ bash proxmox/jellyfin-docker2lxc.sh --text     # bez prozora
 bash proxmox/jellyfin-docker2lxc.sh --sync-nvidia <ID>   # nakon nadogradnje NVIDIA drajvera na hostu
 ```
 
+## Online Storage: filmovi i serije na online pohrani
+
+Kartica **Mediji → Online Storage** ručno prebacuje filmove između NAS-a i online pohrane, uz sačuvane oznake gledanja, kolekcije i putanju u Radarru. Original ide u Kantu tek nakon provjerene kopije.
+
+Serije su po izboru i traže Sonarr. Online ide samo cijela serija koja je završena i kojoj ne nedostaju epizode, a oznake gledanja prenose se za svaku epizodu.
+
+Prije postavljanja na NAS-u trebaju:
+
+- `rclone` s upisanom pohranom, te `jq`, `flock`, `setsid` i `curl` (Unraid ih već ima)
+- online mapa za gledanje: `rclone mount` iste pohrane, dodana kao druga mapa u Jellyfinovu biblioteku filmova. U Jellyfinu i Radarru mora stajati jednako u odnosu na mapu s filmovima kao na NAS-u (npr. `media/movies` i `media/movies-online`).
+- za serije isto to, u zasebnoj mapi (npr. `media/series-online`)
+
+U *Postavke* upiši podatke i klikni **Postavi pristup**. Dobiješ naredbu koju jednom pokreneš na NAS-u. Ona upisuje skriptu i ključ koji smije pokrenuti samo tu skriptu, i samo s adrese JellyCleana.
+
+## Popis iz Jellyfina: mala baza
+
+Popis filmova i epizoda i oznake gledanja spremaju se u `DATA_DIR/jellyfin.db` (SQLite). Nakon pokretanja popis je odmah tu, a u pozadini se osvježi. Popis naslova čita se jednom, a po korisniku samo ono što je gledao i samo ako se nešto promijenilo (jednom dnevno sve). U bazu se upisuju samo promjene.
+
+Jednom dnevno nastaje kopija u `DATA_DIR/jellyfin-db-backup`, a ostaje zadnjih 7. Oštećena baza sama se vrati iz zadnje ispravne kopije. Ako takve nema, popis se ponovno pročita iz Jellyfina.
+
 ## Seerr: vlastiti logotip i jednostavna prijava
 
 Kartica **Alati → Seerr** mijenja izgled [Seerra](https://github.com/seerr-team/seerr):
