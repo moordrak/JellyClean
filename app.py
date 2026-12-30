@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 import traceback
@@ -21,7 +22,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.13.2"
+APP_VERSION = "2.14.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -3390,6 +3391,263 @@ PC = _SrvProxy("pc")
 
 
 # --------------------------------------------------------------------------
+# Metafix: datoteka je zamijenjena, a Jellyfin o njoj ima stare podatke
+# --------------------------------------------------------------------------
+# Kad se datoteka ponovno kodira uz zadržan datum, Jellyfin ne primijeti promjenu: u bazi ostaju stara
+# veličina i stari raspored zvuka i titlova. Traži se po veličini, a ispravlja osvježavanjem kroz API.
+# Datoteke se ne diraju.
+
+class MetaFix:
+    WINDOW = 10         # najviše toliko naloga čeka u Jellyfinu, da se rad može prekinuti
+    STEP = 1.5
+    WAIT = 300          # toliko se čeka jedna stavka
+    STALL = 900         # toliko se čeka ako Jellyfin ne završi ništa
+    FIELDS = "Path,MediaSources,MediaStreams,DateCreated"
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.running = None      # None | "check" | "fix"
+        self.error = None
+        self.cancelled = None    # što je prekinuto: "check" | "fix"
+        self.cancel_ev = threading.Event()
+        self.progress = {"phase": "", "done": 0, "total": 0}
+        self.items = {}          # id -> zapis
+        self.result = None
+        self.report = None
+
+    def public(self):
+        with self.lock:
+            return {"enabled": JF.enabled(), "running": self.running, "error": self.error,
+                    "cancelled": self.cancelled, "progress": dict(self.progress),
+                    "result": self.result and dict(self.result, items=list(self.items.values())),
+                    "report": self.report}
+
+    def cancel(self):
+        if self.running:
+            self.cancel_ev.set()
+            self.progress["phase"] = "Prekidam…"
+        return {"cancelling": bool(self.running)}
+
+    def start(self, mode, ids=None):
+        if not JF.enabled():
+            raise SSHError("Metafix treba Jellyfin API (JELLYFIN_URL, JELLYFIN_API_KEY)")
+        with self.lock:
+            if self.running:
+                raise SSHError("Metafix već radi")
+            recs = [self.items[i] for i in dict.fromkeys(ids or []) if i in self.items]
+            if mode == "fix" and not recs:
+                raise SSHError("Nema odabranih stavki - pokreni provjeru ponovno")
+            self.running = mode
+            self.error = self.cancelled = None
+            if mode == "fix":
+                self.report = None
+            self.cancel_ev.clear()
+            self.progress = {"phase": "Pokrećem…", "done": 0, "total": 0}
+        CtxThread(target=self._work, args=(mode, recs), daemon=True).start()
+        return {"started": True, "count": len(recs)}
+
+    def _work(self, mode, recs):
+        try:
+            self._check() if mode == "check" else self._fix(recs)
+        except PathCheckCancelled:
+            self.cancelled = mode
+            log("Metafix: prekinuto")
+        except Exception as e:
+            self.error = str(e)
+            log("Metafix:", e)
+        finally:
+            self.progress["phase"] = ""
+            self.running = None
+
+    def _stop(self):
+        if self.cancel_ev.is_set():
+            raise PathCheckCancelled()
+
+    @staticmethod
+    def _disk(path):
+        """Veličina obične datoteke, ili None (mapa, npr. BDMV, nema veličinu koju bi trebalo uspoređivati)."""
+        try:
+            st = os.stat(map_jf_path(path))
+        except OSError:
+            return None
+        return st.st_size if stat.S_ISREG(st.st_mode) else None
+
+    # -------------------------------------------------------- provjera ---
+    def _check(self):
+        t0, start, total, found, seen = time.time(), 0, 0, {}, set()
+        n = {"ok": 0, "missing": 0, "unknown": 0}
+        while True:
+            self._stop()
+            res = JF.req("GET", "/Items", {
+                "Recursive": "true", "IncludeItemTypes": "Movie,Episode", "Fields": "Path,MediaSources",
+                "SortBy": "DateCreated,SortName", "EnableImages": "false", "EnableUserData": "false",
+                "EnableTotalRecordCount": "true", "StartIndex": start, "Limit": 1000}, timeout=300) or {}
+            batch, total = res.get("Items") or [], res.get("TotalRecordCount") or 0
+            for it in batch:
+                self._stop()
+                if it.get("LocationType") == "Virtual":
+                    continue
+                for ms in it.get("MediaSources") or []:
+                    self._one(it, ms, found, seen, n)
+            start += len(batch)
+            self.progress.update(phase="Uspoređujem Jellyfin s diskom", done=start, total=total)
+            if not batch or start >= total:
+                break
+        items = sorted(found.values(), key=lambda r: (r["type"] != "Movie", r["group"].lower(), r["s"], r["e"], r["label"]))
+        with self.lock:
+            self.items = {r["id"]: r for r in items}
+            self.report = None
+            self.result = {"time": now_iso(), "duration": round(time.time() - t0, 1),
+                           "total": len(seen), "stale": len(items), **n}
+        log(f"Metafix: {len(items)} zastarjelih od {len(seen)}")
+
+    def _one(self, it, ms, found, seen, n):
+        path, iid = ms.get("Path") or "", (it.get("Id") or "").replace("-", "").lower()
+        if (ms.get("Protocol") or "File") != "File" or not path or path in seen:
+            return
+        seen.add(path)
+        size, disk = ms.get("Size") or 0, self._disk(path)
+        if disk is None:
+            n["missing"] += 1
+        elif not size:
+            n["unknown"] += 1
+        elif size == disk:
+            n["ok"] += 1
+        else:
+            sid = (ms.get("Id") or "").replace("-", "").lower()     # druga verzija istog naslova ima svoj id
+            sid = sid if HEX32.match(sid) else iid
+            ep = it.get("Type") == "Episode"
+            s, e = it.get("ParentIndexNumber") or 0, it.get("IndexNumber") or 0
+            name = it.get("Name") or "?"
+            found[sid] = {"id": sid, "item": iid, "type": it.get("Type"), "path": path, "old": size, "new": disk,
+                          "group": (it.get("SeriesName") or "?") if ep else "Filmovi",
+                          "gid": ((it.get("SeriesId") or it.get("SeriesName") or "?") if ep else "movies"),
+                          "s": s, "e": e,
+                          "label": f"S{s:02d}E{e:02d} · {name}" if ep else
+                          name + (f" ({it['ProductionYear']})" if it.get("ProductionYear") else "")}
+
+    # ---------------------------------------------------- osvježavanje ---
+    def _read(self, recs):
+        """Trenutno stanje u Jellyfinu: id zapisa -> {size, date, streams, fresh}."""
+        ids, src, out = list(dict.fromkeys(r["item"] for r in recs)), {}, {}
+        for k in range(0, len(ids), 50):
+            res = JF.req("GET", "/Items", {"Ids": ",".join(ids[k:k + 50]), "Recursive": "true", "Fields": self.FIELDS,
+                                           "EnableImages": "false", "EnableUserData": "false"}, timeout=120) or {}
+            for it in res.get("Items") or []:
+                for ms in it.get("MediaSources") or []:
+                    src[((it.get("Id") or "").replace("-", "").lower(), ms.get("Path"))] = (it, ms)
+        for r in recs:
+            if (r["item"], r["path"]) not in src:
+                continue
+            it, ms = src[(r["item"], r["path"])]
+            size, br, tk = ms.get("Size") or 0, ms.get("Bitrate") or 0, ms.get("RunTimeTicks") or 0
+            out[r["id"]] = {
+                "size": size, "date": (it.get("DateCreated") or "")[:19],
+                "streams": [(x.get("Type"), x.get("Codec"), x.get("Index")) for x in ms.get("MediaStreams") or []],
+                # brzina koju je Jellyfin pročitao iz datoteke odgovara veličini samo ako je pročitana ova datoteka
+                "fresh": bool(size and br and tk) and abs(br * tk / (size * 8e7) - 1) <= 0.03}
+        return out
+
+    def _marks(self, recs):
+        """(korisnik, stavka) -> (pogledano, broj gledanja, favorit)"""
+        ids, out = list(dict.fromkeys(r["item"] for r in recs)), {}
+        for u in JF.req("GET", "/Users") or []:
+            self._stop()
+            for it in JF._by_ids(u["Id"], ids, ""):
+                d = it.get("UserData") or {}
+                out[(u["Id"], it["Id"].replace("-", "").lower())] = (bool(d.get("Played")), d.get("PlayCount") or 0,
+                                                                     bool(d.get("IsFavorite")))
+        return out
+
+    def _fix(self, recs):
+        t0 = time.time()
+        full = {r["id"]: f"{r['group']} {r['label']}" if r["type"] == "Episode" else r["label"] for r in recs}
+        self.progress.update(phase="Pamtim datume i gledanost", done=0, total=len(recs))
+        before, marks = self._read(recs), self._marks(recs)
+        failed, ok, sent, wait, todo, last = {}, [], [], {}, list(recs), time.time()
+        for r in recs:
+            if r["id"] not in before:
+                failed[r["id"]] = "stavke više nema u Jellyfinu"
+        todo = [r for r in recs if r["id"] in before]
+        stopped, err = False, None
+        self.progress.update(phase="Jellyfin osvježava", done=0)
+        while (todo and not stopped) or wait:
+            if self.cancel_ev.is_set():
+                stopped = True              # već poslano se dočeka, novo se ne šalje
+            while todo and not stopped and len(wait) < self.WINDOW:
+                r = todo.pop(0)
+                disk = self._disk(r["path"])
+                if disk is None:
+                    failed[r["id"]] = "datoteke više nema na disku"
+                    continue
+                try:
+                    JF.req("POST", f"/Items/{r['id']}/Refresh", {
+                        "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "Default",
+                        "ReplaceAllMetadata": "false", "ReplaceAllImages": "false"})
+                except Exception as e:
+                    failed[r["id"]] = str(e)[:200]
+                    err = err or str(e)
+                    if len(failed) >= 5 and not ok:     # Jellyfin ne prima naloge
+                        stopped = True
+                    continue
+                sent.append(r)
+                wait[r["id"]] = (r, time.time(), disk)
+            if not wait:
+                continue
+            time.sleep(self.STEP)
+            now = time.time()
+            try:
+                cur = self._read([w[0] for w in wait.values()])
+            except Exception as e:
+                if now - last > self.WAIT:
+                    raise SSHError(f"Jellyfin ne odgovara: {e}")
+                continue
+            for i, (r, at, disk) in list(wait.items()):
+                c = cur.get(i)
+                if c and c["size"] == disk and c["fresh"]:
+                    ok.append(i)
+                elif now - max(at, last) > self.WAIT or now - at > self.STALL:
+                    failed[i] = ("nova veličina je upisana, ali se ne vidi da je Jellyfin ponovno pročitao datoteku"
+                                 if c and c["size"] == disk else "Jellyfin je nije osvježio na vrijeme")
+                else:
+                    continue
+                last = now
+                del wait[i]
+            self.progress["done"] = len(ok) + len(failed)
+        self.progress.update(phase="Provjeravam datume i gledanost")
+        after = self._read(sent)
+        done = set(ok)
+        date = [full[r["id"]] for r in sent if r["id"] in after and after[r["id"]]["date"] != before[r["id"]]["date"]]
+        self.cancel_ev.clear()
+        now_m = self._marks(sent)
+        name = {r["item"]: full[r["id"]] for r in sent}
+        none = (False, 0, False)
+        lost = sorted({name[i] for (u, i), m in marks.items() if i in name and (
+            (m[0] and not now_m.get((u, i), none)[0]) or m[1] > now_m.get((u, i), none)[1]
+            or (m[2] and not now_m.get((u, i), none)[2]))})
+        noaudio = [full[i] for i in ok if i in after and not any(s[0] == "Audio" for s in after[i]["streams"])]
+        with self.lock:
+            for i in done:
+                self.items.pop(i, None)
+            if self.result:
+                self.result["stale"] = len(self.items)
+            self.report = {"time": now_iso(), "duration": round(time.time() - t0, 1), "requested": len(recs),
+                           "ok": len(ok), "moved": sum(1 for i in ok if i in after and
+                                                       after[i]["streams"] != before[i]["streams"]),
+                           "failed": [{"label": full[i], "why": w} for i, w in failed.items()],
+                           "date": date, "lost": lost, "noaudio": noaudio, "left": len(todo), "stopped": stopped}
+        if stopped and not err:
+            self.cancelled = "fix"
+        if err and not ok:
+            self.error = f"Jellyfin nije primio nalog: {err}"
+        log(f"Metafix: osvježeno {len(ok)} od {len(recs)}, neuspjelo {len(failed)}, promijenjen datum {len(date)}, "
+            f"izgubljena gledanost {len(lost)}")
+
+
+MF = _SrvProxy("mf")
+
+
+# --------------------------------------------------------------------------
 # Dijagnoza reprodukcije: "Zašto se ne pušta?"
 # --------------------------------------------------------------------------
 
@@ -4355,6 +4613,7 @@ class Server:
             self.jf = Jellyfin()
             self.jfc = JFConfig()
             self.pc = PathCheck()
+            self.mf = MetaFix()
             self.enc = EncTest()
             self.nvp = NvPatch()
             self.gmon = GpuMon()
@@ -9016,6 +9275,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "cancelled": PC.cancelled, "progress": PC.progress,
                                         "result": PC.result, "allow_delete": CFG["allow_delete"],
                                         "ssh": JFC.enabled()})
+            if u.path == "/api/metafix":
+                return self._send(200, MF.public())
             if u.path == "/api/diag/search":
                 if not JF.enabled():
                     return self._send(400, {"error": "Jellyfin API nije podešen"})
@@ -9304,6 +9565,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, GMON.stop())
             if u.path == "/api/nvpatch/verify":
                 return self._send(200, NVP.verify())
+            if u.path == "/api/metafix/check":
+                return self._send(200, MF.start("check"))
+            if u.path == "/api/metafix/fix":
+                return self._send(200, MF.start("fix", body.get("ids") or []))
+            if u.path == "/api/metafix/cancel":
+                return self._send(200, MF.cancel())
             if u.path == "/api/paths/cancel":
                 return self._send(200, PC.cancel())
             if u.path == "/api/paths/notify":

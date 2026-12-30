@@ -19,6 +19,11 @@ Web servis za pregled i čišćenje prostora na Jellyfin poslužitelju. Nema van
   - čišćenje slika u cacheu, ostataka transkodiranja (starijih od 1 sata), ostatka cachea i logova starijih od X dana, uvijek s pregledom prije brisanja
   - **siročad u `metadata/library`**: mape filmova i epizoda koje više ne postoje. Uspoređuju se s Jellyfin API-jem, a svaka se još pojedinačno provjerava prije brisanja
   - baza (`*.db`) se nikad ne dira
+- **Metafix** (Održavanje): pronalazi filmove i epizode o kojima Jellyfin ima stare podatke i osvježava ih.
+  - Kad se datoteka smanji ili zamijeni, a zadrži stari datum, Jellyfin to ne primijeti. Ostanu mu stara veličina i stari raspored zvuka i titlova, pa reprodukcija može puknuti ili ostati bez zvuka.
+  - **Provjeri** uspoređuje veličinu u Jellyfinu s onom na disku i pokazuje popis po serijama.
+  - **Osvježi odabrane** kaže Jellyfinu da datoteke ponovno pročita, uz prikaz napretka i mogućnost prekida. Datoteke se ne mijenjaju.
+  - Na kraju provjerava je li Jellyfin datoteku stvarno ponovno pročitao, je li datum dodavanja ostao isti i je li gledanost sačuvana.
 - **Provjera putanja**: uspoređuje putanje u Jellyfin bazi sa stvarnim datotekama.
   - Ako na zapisanoj putanji nema datoteke, traži je drugdje: isto ime, druga velika i mala slova, drugačiji Unicode zapis znakova (č/ć/ž), ista veličina, ista oznaka SxxEyy u mapi serije.
   - Prepoznaje i epizode koje Jellyfin ima bez datoteke, iako ona postoji (poruka *Unable to find a valid media source to play*).
@@ -188,7 +193,7 @@ JellyClean može upravljati s više Jellyfin servera koji koriste **iste medije*
 - **Glavni server** dolazi iz `/etc/jellyclean.env`, kako ga postavi instalacijska skripta.
 - **Ostale servere** dodaješ u sučelju, na kartici **Serveri → + Dodaj server**: naziv, URL, API ključ, PATH_MAP te SSH host i korisnik.
 - **Postavi pristup** daje jednu naredbu (`curl … | sudo sh`) koju pokreneš na računalu s Jellyfinom. Naredba dopusti JellyCleanovom SSH ključu prijavu, pronađe Jellyfin (Docker ili paket) i postavi pomoćni program sa sudo pravilom samo za njega. Poveznica vrijedi 30 minuta, a sudo lozinka se nigdje ne sprema. Ista naredba služi i za nadogradnju pomoćnog programa na tom računalu.
-- **Izbornik u zaglavlju** bira server za kartice Jellyfin, Provjera putanja, Jellyfin config i Test enkodiranja (uključujući nadzor kartice i NVENC patch).
+- **Izbornik u zaglavlju** bira server za kartice Jellyfin, Provjera putanja, Metafix, Jellyfin config i Test enkodiranja (uključujući nadzor kartice i NVENC patch).
 - Kartice Pregled, Preglednik, Najveće datoteke, Smeće i duplikati i Kanta su zajedničke, jer su mediji isti.
 - Nakon brisanja ili vraćanja datoteka JellyClean javlja promjenu **svim** serverima. Automatska sinkronizacija također obuhvaća sve servere.
 
