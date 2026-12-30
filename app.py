@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.13.1"
+APP_VERSION = "2.13.2"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -2163,8 +2163,11 @@ op_enctest() {
       f="$d/$i.log"
       sp=$(grep -o "speed= *[0-9.]*x" "$f" | tail -1 | tr -dc "0-9.")
       fps=$(grep -o "fps= *[0-9.]*" "$f" | tail -1 | tr -dc "0-9.")
-      er=$(grep -m1 -E "OpenEncodeSessionEx|incompatible client key|out of memory|No capable devices|Cannot load|Error|Invalid" "$f" | cut -c1-200)
-      if [ -z "$sp" ]; then echo "FAIL $i $(tail -3 "$f" | tr "\n" " " | cut -c1-300)"; else echo "RES $i $sp ${fps:-0} $er"; fi
+      # ffmpeg ispis napretka razdvaja s CR: bez toga bi redak s greskom poceo napretkom i bio odrezan
+      tr "\r" "\n" < "$f" > "$f.t"; f="$f.t"
+      er=$(grep -m1 -E "OpenEncodeSessionEx|incompatible client key|out of memory" "$f" | cut -c1-200)
+      [ -n "$er" ] || er=$(grep -m1 -E "No capable devices|Cannot load|Error|Invalid" "$f" | cut -c1-200)
+      if [ -z "$sp" ]; then echo "FAIL $i $er $(tail -3 "$f" | tr "\n" " " | cut -c1-300)"; else echo "RES $i $sp ${fps:-0} $er"; fi
       i=$((i+1))
     done
     rm -rf "$d"
@@ -3649,6 +3652,27 @@ class EncTestCancelled(Exception):
     pass
 
 
+def enc_limit_kind(errors, n, verify=None, gpu=None):
+    """Zašto kartica nije prihvatila još jedan tok: "memory", "session" ili None.
+
+    NVENC za ograničenje broja sesija javlja "incompatible client key", ali stariji driveri i
+    "OpenEncodeSessionEx failed: out of memory" - istu poruku kao kad na kartici stvarno nema memorije.
+    Tada odlučuje zadnja provjera ograničenja: ako je na istom driveru prošlo barem n sesija, fali memorije."""
+    if any(re.search(r"incompatible client key", x, re.I) for x in errors):
+        return "session"
+    enc = [x for x in errors if re.search(r"OpenEncodeSessionEx", x, re.I)]
+    if any(re.search(r"cuMemAlloc|CUDA_ERROR_OUT_OF_MEMORY", x, re.I) for x in errors) or \
+            any(re.search(r"out of memory", x, re.I) for x in errors if x not in enc):
+        return "memory"
+    if enc:
+        v = verify or {}
+        proven = v.get("driver") and (gpu or "").strip().endswith(v["driver"]) and (v.get("ok") or 0) >= n
+        if proven and any(re.search(r"out of memory", x, re.I) for x in enc):
+            return "memory"
+        return "session"
+    return None
+
+
 class EncTest:
     def __init__(self):
         self.lock = threading.Lock()
@@ -3784,17 +3808,17 @@ class EncTest:
                             util.append((g, e, d, m))
                         except ValueError:
                             pass
-                sess_err = any(re.search(r"OpenEncodeSessionEx|incompatible client key|out of memory", x, re.I) for x in errs + fails)
+                limit = enc_limit_kind(errs + fails, n, NVP.state.get("verify"), st["gpu"])
                 step = {"n": n, "min": min(speeds) if speeds else 0.0, "avg": round(sum(speeds) / len(speeds), 2) if speeds else 0.0,
                         "ok_streams": len(speeds), "failed": max(0, n - len(speeds)),
                         "enc_max": max((u[1] for u in util), default=None), "dec_max": max((u[2] for u in util), default=None),
                         "gpu_max": max((u[0] for u in util), default=None), "mem_max": max((u[3] for u in util), default=None),
                         "enc_avg": round(sum(u[1] for u in util) / len(util)) if util else None,
-                        "session_limit": sess_err, "errors": (errs + fails)[:3]}
+                        "session_limit": limit == "session", "mem_limit": limit == "memory", "errors": (errs + fails)[:3]}
                 st["steps"].append(step)
                 self._save()
                 thr = 0.97 if p["mode"] == "realtime" else 1.0
-                if sess_err or step["failed"] or step["min"] < thr:
+                if limit or step["failed"] or step["min"] < thr:
                     break
             st["status"] = "done"
         except EncTestCancelled:
@@ -3816,14 +3840,16 @@ class EncTest:
             return None
         rt = p["mode"] == "realtime"
         thr = 0.97 if rt else 1.0
-        good = [s for s in steps if not s["session_limit"] and not s["failed"] and s["min"] >= thr]
+        good = [s for s in steps if not s["session_limit"] and not s.get("mem_limit") and not s["failed"] and s["min"] >= thr]
         capable = max((s["n"] for s in good), default=0)
         if rt:
             rec = max((s["n"] for s in good if (s["enc_max"] or 0) <= 85 and (s["dec_max"] or 0) <= 85), default=0)
         else:
             rec = max((s["n"] for s in good if s["min"] >= 1.2), default=0)
         last = steps[-1]
-        if last["session_limit"]:
+        if last.get("mem_limit"):
+            reason = f"nedovoljno memorije na kartici (kod {last['n']} istovremenih tokova)"
+        elif last["session_limit"]:
             reason = f"ograničenje broja sesija u NVIDIA driveru (kod {last['n']} istovremenih tokova)"
         elif last["failed"]:
             reason = f"ffmpeg nije uspio pokrenuti sve tokove kod {last['n']} istovremenih"

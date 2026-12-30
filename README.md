@@ -36,7 +36,7 @@ Web servis za pregled i čišćenje prostora na Jellyfin poslužitelju. Nema van
   - testnu datoteku biraš iz biblioteke, a test se preko SSH-a izvodi **u Jellyfin kontejneru** s Jellyfinovim ffmpegom (NVDEC → `scale_cuda` → `h264_nvenc`)
   - broj istovremenih tokova raste korak po korak, uz praćenje brzine svakog toka te opterećenja ENC, DEC, GPU i VRAM
   - dva načina: *maksimalna brzina* (granica kartice i drivera) i *stvarno vrijeme* (opterećenje kao kod gledanja)
-  - rezultat: koliko tokova kartica stiže, preporučeni broj s rezervom i što ju je ograničilo (ograničenje sesija drivera ili snaga)
+  - rezultat: koliko tokova kartica stiže, preporučeni broj s rezervom i što ju je ograničilo (ograničenje sesija drivera, memorija kartice ili snaga)
   - upozorava ako netko upravo gleda s transkodiranjem; test se može prekinuti
 - **Smeće i duplikati**: sample videi, nedovršena preuzimanja (`.part`, `.!qB`), `.exe` i `.url` datoteke iz releasea, rar arhive, prazne datoteke i mape, više verzija istog filma ili epizode.
 - **Backup i restore** (kartica *Backup i restore*): **puni backup** (baza, postavke, korisnici, pluginovi i statistika gledanja) i **korisnički backup** (gledanost, pozicija, favoriti, ocjene, playliste i postavke korisnika). Oba se vraćaju na isti ili potpuno drugi Jellyfin server (vidi [Backup i restore](#backup-i-restore)).
