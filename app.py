@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.13.0"
+APP_VERSION = "2.13.1"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -1881,7 +1881,7 @@ import subprocess
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 
-HELPER_VERSION = 14
+HELPER_VERSION = 15
 
 # NVENC patch: keylase/nvidia-patch, zakucana provjerena verzija. Skripta se ne sprema u ovaj
 # repozitorij (nema licence za redistribuciju) - preuzima se s GitHuba i provjerava sha256 ovdje
@@ -2379,6 +2379,8 @@ jf_confdir() {
   return 0
 }
 jf_under() { case "$2" in "$1"/*) printf '%s' "${2#"$1"/}" ;; *) printf '' ;; esac; }
+re_esc() { printf '%s' "$1" | sed 's/[][\\.*^$,]/\\&/g'; }
+jf_gnutar() { command -v gzip >/dev/null 2>&1 && tar --version 2>/dev/null | grep -q 'GNU tar'; }
 op_bkinfo() {
   jf_find_ctl; jf_confdir; jf_db
   echo "CTL ${JCTL:-none} ${JNAME:--}"
@@ -2397,7 +2399,7 @@ op_bkinfo() {
   done
   df -B1 -P "$DATA" 2>/dev/null | tail -1 | awk '{print "DF", $2, $3, $4}'
   echo "OWNER $(stat -c %u:%g "$DATA" 2>/dev/null)"
-  if command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1; then echo "TAR 1"; else echo "TAR 0"; fi
+  if jf_gnutar; then echo "TAR 1"; else echo "TAR 0"; fi
   n=0; for d in "$DATA"/.jellyclean-restore-*; do [ -d "$d" ] && n=$((n + 1)); done; echo "PREVS $n"
 }
 # Dosljedna kopija SQLite baze dok Jellyfin radi (SQLite online backup API).
@@ -2437,23 +2439,40 @@ op_backup() {
   jf_find_ctl; jf_confdir; jf_db
   [ -n "$JCONF" ] || { echo "ERR ne nalazim Jellyfin postavke (system.xml) u $C ni /etc/jellyfin" >&2; exit 3; }
   [ -f "$DB" ] || { echo "ERR ne nalazim Jellyfin bazu ($DATA/data/jellyfin.db)" >&2; exit 3; }
-  command -v tar >/dev/null 2>&1 && command -v gzip >/dev/null 2>&1 || { echo "ERR na Jellyfin računalu nema tar/gzip" >&2; exit 3; }
+  jf_gnutar || { echo "ERR na Jellyfin računalu nema GNU tar ili gzip (na Alpineu: apk add tar)" >&2; exit 3; }
   S=$(mktemp -d) || { echo "ERR mktemp" >&2; exit 3; }
-  ln -s "$DATA" "$S/data"; parts=data
-  if [ "$JCONF" != "$DATA" ]; then ln -s "$JCONF" "$S/config"; parts="config data"; fi
-  set -- --exclude=config/log --exclude=config/cache --exclude=config/transcodes \
-         --exclude=data/log --exclude=data/cache --exclude=data/transcodes \
-         --exclude='*.jellyclean-*.bak' --exclude='.jellyclean-restore-*'
-  r=$(jf_under "$JCONF" "$DATA"); [ -n "$r" ] && set -- "$@" "--exclude=config/$r"
-  r=$(jf_under "$DATA" "$JCONF"); [ -n "$r" ] && set -- "$@" "--exclude=data/$r"
+  # Pakiraju se stvarne putanje, a nazivi u arhivi postaju config/ i data/. Simboličke veze se NE slijede:
+  # pluginovi znaju držati tisuće veza prema filmovima, pa bi se u kopiju spremila cijela medijateka.
+  D=$(readlink -f "$DATA"); J=$(readlink -f "$JCONF")
+  if [ "$J" = "$D" ] || [ -n "$(jf_under "$D" "$J")" ]; then printf '%s\n' "$D" > "$S/parts"
+  elif [ -n "$(jf_under "$J" "$D")" ]; then printf '%s\n' "$J" > "$S/parts"
+  else printf '%s\n%s\n' "$J" "$D" > "$S/parts"; fi
+  # dublja mapa mora na red prije one u kojoj se nalazi
+  if [ "$J" = "$D" ]; then set -- "--transform=s,^$(re_esc "$D"),data,S"
+  elif [ -n "$(jf_under "$J" "$D")" ]; then set -- "--transform=s,^$(re_esc "$D"),data,S" "--transform=s,^$(re_esc "$J"),config,S"
+  else set -- "--transform=s,^$(re_esc "$J"),config,S" "--transform=s,^$(re_esc "$D"),data,S"; fi
+  for r in "$D" "$J"; do
+    set -- "$@" "--exclude=$r/log" "--exclude=$r/cache" "--exclude=$r/transcodes"
+  done
+  set -- "$@" '--exclude=*.jellyclean-*.bak' '--exclude=.jellyclean-restore-*' '--exclude=.jellyclean-snap.*'
   for x in "$CACHE" "$LOG"; do
-    r=$(jf_under "$JCONF" "$x"); [ -n "$r" ] && set -- "$@" "--exclude=config/$r"
-    r=$(jf_under "$DATA" "$x"); [ -n "$r" ] && set -- "$@" "--exclude=data/$r"
+    x=$(readlink -f "$x" 2>/dev/null); [ -n "$x" ] && [ "$x" != "$D" ] && [ "$x" != "$J" ] && set -- "$@" "--exclude=$x"
   done
   if [ "$meta" != 1 ]; then
-    set -- "$@" --exclude=data/metadata
-    r=$(jf_under "$DATA" "$META"); [ -n "$r" ] && set -- "$@" "--exclude=data/$r"
+    set -- "$@" "--exclude=$D/metadata"
+    x=$(readlink -f "$META" 2>/dev/null); [ -n "$(jf_under "$D" "$x")" ] && set -- "$@" "--exclude=$x"
   fi
+  # iznimka: poznate Jellyfinove mape i baze koje je korisnik preselio na drugi disk i ostavio vezu na starom mjestu
+  for l in "$D/data" "$D/root" "$D/plugins" "$D/metadata" "$D/plugins/configurations" "$D/data/collections" "$D/data/playlists" "$D"/data/*.db "$D"/*.db; do
+    [ -L "$l" ] && [ -e "$l" ] || continue
+    [ "$l" = "$D/metadata" ] && [ "$meta" != 1 ] && continue
+    x=$(readlink -f "$l"); case "$x/" in "$D"/*|"$J"/*) continue ;; esac
+    set -- "--transform=s,^$(re_esc "$x"),data/$(jf_under "$D" "$l"),S" "$@" "--exclude=$l"
+    printf '%s\n' "$x" >> "$S/parts"
+  done
+  # ukupna veličina, za postotak (tar prema /dev/null ne čita sadržaj datoteka)
+  est=$(LC_ALL=C tar -P --totals -cf /dev/null "$@" -T "$S/parts" 2>&1 | sed -n 's/^Total bytes written: \([0-9]*\).*/\1/p')
+  [ -n "$est" ] && echo "INFO EST $est" >&2
   stopped=0
   if [ "$stop" = 1 ] && [ -n "$JCTL" ]; then
     if jf_ctl stop; then stopped=1; echo "INFO STOPPED $JNAME" >&2; sleep 3; else echo "WARN Jellyfin ($JNAME) se nije zaustavio - kopija se radi dok radi" >&2; fi
@@ -2461,45 +2480,50 @@ op_backup() {
   SNAPX=""
   if [ $stopped = 0 ]; then
     # Jellyfin radi: baze se ne kopiraju izravno nego preko SQLite backupa (dosljedno stanje)
-    dbs=$( { find "$DATA" -maxdepth 3 \( -path "$DATA/cache" -o -path "$DATA/metadata" -o -path "$DATA/transcodes" -o -path "$DATA/log" -o -path "$DATA/.jellyclean-*" \) -prune -o -type f -name '*.db' -print 2>/dev/null
-             [ "$JCONF" != "$DATA" ] && find "$JCONF" -maxdepth 2 -type f -name '*.db' -print 2>/dev/null; } | sort -u)
+    dbs=$( { find "$D" -maxdepth 3 \( -path "$D/cache" -o -path "$D/metadata" -o -path "$D/transcodes" -o -path "$D/log" -o -path "$D/.jellyclean-*" \) -prune -o -type f -name '*.db' -print 2>/dev/null
+             [ "$J" != "$D" ] && find "$J" -maxdepth 2 -type f -name '*.db' -print 2>/dev/null; } | sort -u)
     OIFS=$IFS; IFS='
 '
     need=0; for f in $dbs; do need=$((need + $(stat -c %s "$f" 2>/dev/null || echo 0))); done
     free=$(df -B1 -P "$S" 2>/dev/null | awk 'NR==2{print $4}')
     if [ -n "$free" ] && [ "$free" -gt $((need + need / 5 + 50000000)) ]; then SD="$S/snap.d"; mkdir -p "$SD"
-    else SD=$(mktemp -d -p "$DATA" .jellyclean-snap.XXXXXX) || SD=""; SNAPX=$SD; fi
+    else SD=$(mktemp -d -p "$D" .jellyclean-snap.XXXXXX) || SD=""; SNAPX=$SD; fi
     if [ -z "$SD" ]; then
       IFS=$OIFS; echo "WARN nema mjesta za kopiju baza - baze se kopiraju dok Jellyfin radi (moguća nedosljednost)" >&2
     else
       ln -s "$SD" "$S/snap"
-      set -- "$@" --anchored
+      set -- "--transform=s,^$(re_esc "$S/snap")/,,S" "$@"
       ok=0; bad=0
       for f in $dbs; do
-        case "$f" in "$DATA"/*) m="data/${f#"$DATA"/}" ;; "$JCONF"/*) m="config/${f#"$JCONF"/}" ;; *) continue ;; esac
+        a="data/$(jf_under "$D" "$f")"; b="config/$(jf_under "$J" "$f")"
+        if [ "$a" = data/ ]; then m=$b; elif [ "$b" = config/ ] || [ "$J" = "$D" ]; then m=$a
+        elif [ -n "$(jf_under "$D" "$J")" ]; then m=$b; else m=$a; fi
         mkdir -p "$SD/$(dirname "$m")"
         if snap_db "$f" "$SD/$m"; then
-          set -- "$@" "--exclude=$m" "--exclude=$m-wal" "--exclude=$m-shm" "--exclude=$m-journal"
-          parts="$parts snap/$m"; ok=$((ok + 1))
+          set -- "$@" "--exclude=$f" "--exclude=$f-wal" "--exclude=$f-shm" "--exclude=$f-journal"
+          printf '%s\n' "$S/snap/$m" >> "$S/parts"; ok=$((ok + 1))
         else
           bad=$((bad + 1)); echo "WARN $(basename "$f"): dosljedna kopija nije uspjela ($SNAPERR) - kopira se izravno" >&2
         fi
       done
-      set -- "$@" --no-anchored "--transform=s,^snap/,,"
       IFS=$OIFS
       echo "INFO SNAP $ok $bad" >&2
     fi
   fi
-  [ -n "$SNAPX" ] && set -- --exclude='.jellyclean-snap.*' "$@"
   echo "INFO TAR $JCONF $DATA" >&2
-  # shellcheck disable=SC2086
-  tar -C "$S" -czhf - "$@" $parts 2>"$S.err"; rc=$?
+  # svakih 20 MB javi napredak; ostale poruke tara idu u datoteku, a izlazni kod preko datoteke
+  { { LC_ALL=C tar -P -czf - --checkpoint=2000 --checkpoint-action=echo='INFO CP %u' "$@" -T "$S/parts" 2>&4; echo $? > "$S.rc"; } 4>&1 >&3 |
+    while IFS= read -r l; do
+      case "$l" in *"INFO CP "*) echo "INFO CP ${l##*INFO CP }" >&2 ;; *) printf '%s\n' "$l" >> "$S.err" ;; esac
+    done; } 3>&1
+  trap '' PIPE HUP   # nakon prekida s druge strane svejedno pokreni Jellyfin i pospremi za sobom
+  rc=$(cat "$S.rc" 2>/dev/null); rc=${rc:-9}; touch "$S.err"
   [ -n "$SNAPX" ] && rm -rf "$SNAPX"
   if [ $stopped = 1 ]; then
     if jf_ctl start; then echo "INFO STARTED $JNAME" >&2; else echo "WARN Jellyfin ($JNAME) se nije ponovno pokrenuo - pokreni ga ručno" >&2; fi
   fi
   grep -v -e 'socket ignored' -e 'file changed as we read it' -e 'Removing leading' "$S.err" | head -5 | sed 's/^/WARN tar: /' >&2
-  rm -rf "$S" "$S.err"
+  rm -rf "$S" "$S.err" "$S.rc"
   [ $rc -le 1 ] || { echo "ERR tar je završio s kodom $rc" >&2; exit 4; }
   echo "INFO DONE" >&2
 }
@@ -6035,6 +6059,7 @@ class Backups:
             self._phase("Zaustavljam Jellyfin i pakiram podatke…" if stop else "Pakiram podatke (Jellyfin radi)…")
             cmd, stdin = self._ssh_cmd("backup", (1 if stop else 0, 1 if meta else 0))
             errlines = []
+            est = 0
             snapinfo = None
             with open(os.path.join(d, "full.tar.gz"), "wb") as out:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.PIPE)
@@ -6045,6 +6070,15 @@ class Backups:
                     pass
                 for raw in self.proc.stderr:
                     line = raw.decode("utf-8", "replace").rstrip()
+                    if line.startswith(("INFO EST ", "INFO CP ")):
+                        n = line.split()[2]
+                        if n.isdigit():
+                            if line.startswith("INFO EST "):
+                                est = int(n)
+                            elif est:   # broj zapisa po 10 KiB, prije kompresije
+                                with self.lock:
+                                    self.job["progress"] = {"done": min(int(n) * 10240, est), "total": est}
+                        continue
                     errlines.append(line)
                     if line.startswith("INFO SNAP"):
                         okn = line.split()[2] if len(line.split()) > 2 else "?"
@@ -6062,6 +6096,8 @@ class Backups:
             if err or rc != 0:
                 raise SSHError(err or ("SSH/tar greška: " + " ".join(errlines[-3:])[:300]))
             size = os.path.getsize(os.path.join(d, "full.tar.gz"))
+            with self.lock:
+                self.job["progress"] = None
             self._phase("Provjeravam arhivu…")
             names = []
             with tarfile.open(os.path.join(d, "full.tar.gz"), "r:gz") as t:
