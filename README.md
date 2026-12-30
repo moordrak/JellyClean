@@ -257,9 +257,19 @@ Prije postavljanja na NAS-u trebaju:
 
 U *Postavke* upiši podatke i klikni **Postavi pristup**. Dobiješ naredbu koju jednom pokreneš na NAS-u. Ona upisuje skriptu i ključ koji smije pokrenuti samo tu skriptu, i samo s adrese JellyCleana.
 
+**Više datoteka odjednom.** Zadano se kopira jedna po jedna, jer pohrane često dopuštaju malo istovremenih veza. *Datoteka odjednom* (do 8) ubrzava serije. Broj vrijedi za sve poslove zajedno, s time da svaki dobije barem jednu. Kod filma s jednom velikom datotekom nema razlike.
+
+**Sve preko jedne veze.** Ako pohrana radi preko SFTP-a, u *SSH naredba za rclone* možeš upisati svoju `ssh` naredbu. rclone tada ne otvara svoje veze, nego koristi nju. Primjer s dijeljenom vezom (prvi prijenos je otvori, ostali idu kroz nju):
+
+```
+ssh -p 23 -i /boot/config/pohrana/id_ed25519 -o BatchMode=yes -o ControlMaster=auto -o ControlPath=/run/pohrana.sock -o ControlPersist=60 korisnik@pohrana.primjer.com
+```
+
+Poslužitelji obično puštaju 10 kanala kroz jednu vezu, a rclone za kontrolni zbroj svake datoteke treba još jedan. Zato kroz jednu vezu postavi najviše 5 datoteka. Nakon promjene ovih postavki ponovi **Postavi pristup**.
+
 ## Popis iz Jellyfina: mala baza
 
-Popis filmova i epizoda i oznake gledanja spremaju se u `DATA_DIR/jellyfin.db` (SQLite). Nakon pokretanja popis je odmah tu, a u pozadini se osvježi. Popis naslova čita se jednom, a po korisniku samo ono što je gledao i samo ako se nešto promijenilo (jednom dnevno sve). U bazu se upisuju samo promjene.
+Popis filmova i epizoda i oznake gledanja spremaju se u `DATA_DIR/jellyfin.db` (SQLite). Svaki dodatni server ima svoju bazu, u `DATA_DIR/servers/<server>`. Nakon pokretanja popis je odmah tu, a u pozadini se osvježi. Popis naslova čita se jednom, a po korisniku samo ono što je gledao i samo ako se nešto promijenilo (jednom dnevno sve). U bazu se upisuju samo promjene.
 
 Jednom dnevno nastaje kopija u `DATA_DIR/jellyfin-db-backup`, a ostaje zadnjih 7. Oštećena baza sama se vrati iz zadnje ispravne kopije. Ako takve nema, popis se ponovno pročita iz Jellyfina.
 

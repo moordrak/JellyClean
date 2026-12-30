@@ -7,7 +7,7 @@
 #   • kopija se briše samo ako ju je napravio ovaj agent i ako izvor još postoji
 #   • izvor na NAS-u agent nikad ne dira; to radi JellyClean (Kanta)
 #   • ono što je na online pohrani ne briše se, nego premješta u kantu na toj pohrani
-AGENT_VERSION=2
+AGENT_VERSION=3
 set -u
 export LC_ALL=C
 CONFDIR=${1:-/etc/jellyclean-online}
@@ -20,8 +20,12 @@ fail() { jq -cn --arg e "$1" '{ok:false,error:$e}'; exit 0; }
 [ -r "$CONF" ] || fail "nema postavki agenta ($CONF)"
 # postavke: RCLONE_CONF, REMOTE (npr. pohrana:media/movies), LOCAL, VIEW, OWNER (uid:gid), INST
 # serije (nije obavezno): TV_REMOTE, TV_LOCAL, TV_VIEW
+# nije obavezno: FILES (datoteka odjednom, svi poslovi zajedno, 1-8), SSH_CMD (naredba kojom rclone otvara SFTP, npr. kroz postojeći SSH tunel)
 . "$CONF"
 export RCLONE_CONFIG=$RCLONE_CONF
+FILES=${FILES:-1}
+case $FILES in [1-8]) ;; *) FILES=1 ;; esac
+[ -z "${SSH_CMD:-}" ] || export RCLONE_SFTP_SSH=$SSH_CMD
 command -v rclone >/dev/null 2>&1 || fail "na NAS-u nedostaje rclone"
 mkdir -p "$RUN" "$PEND"
 chmod 700 "$RUN"
@@ -70,6 +74,19 @@ clear_job() { rm -rf "${RUN:?}/${ID:?}"; }
 refresh_view() { pkill -HUP -f "rclone mount .* $VIEW( |\$)"; }
 
 # ------------------------------------------------------------ posao u pozadini ---
+# FILES vrijedi za sve poslove zajedno: kroz jednu SSH vezu poslužitelji obično puštaju 10 kanala,
+# a rclone za kontrolni zbroj svake datoteke otvori još jedan. Svaki posao dobije barem jednu datoteku.
+take_files() {
+  local me=$J d n used=0
+  exec 8>"$RUN/files.lock"; flock -w 30 8
+  for d in "$RUN"/*/; do
+    J=${d%/}; [ "$J" != "$me" ] && [ -f "$J/files" ] && alive && used=$((used + $(cat "$J/files")))
+  done
+  J=$me; n=$((FILES - used))
+  [ $n -ge 1 ] || n=1
+  echo $n > "$J/files"
+  exec 8>&-
+}
 stage() { printf '%s' "$1" > "$J/phase"; }
 finish() { printf '%s' "$2" > "$J/error"; stage "$1"; exit 0; }
 run_rclone() {   # $1 = dnevnik, ostalo = argumenti
@@ -84,8 +101,9 @@ worker() {
   if [ "$OP" = up ]; then src=$LOCAL/$FILM; dst=$REMOTE/$FILM
   else src=$REMOTE/$FILM; dst=$LOCAL/$FILM; fi
   stage copy
-  # jedan film = jedna veza: pohrana ih obično dopušta malo, a dio treba ostati za gledanje
-  run_rclone "$J/copy.log" copy --transfers 1 --checkers 2 --multi-thread-streams 1 --create-empty-src-dirs "$src" "$dst" \
+  # zadano je jedna datoteka = jedna veza: pohrana ih obično dopušta malo, a dio treba ostati za gledanje
+  take_files
+  run_rclone "$J/copy.log" copy --transfers "$(cat "$J/files")" --checkers 2 --multi-thread-streams 1 --create-empty-src-dirs "$src" "$dst" \
     || finish failed "Kopiranje nije uspjelo: $(last_error "$J/copy.log")"
   if [ "$OP" = down ] && [ -n "${OWNER:-}" ]; then chown -R "$OWNER" "$dst"; fi
   stage check
@@ -101,7 +119,7 @@ worker() {
 }
 
 job_json() {   # stanje jednog posla
-  local d=$1 name op kind phase err rpid conns=0 st rd=0 size run=false
+  local d=$1 name op kind phase err rpid conns=0 st rd=0 size run=false tun=false
   J=$d
   name=$(cat "$d/name"); op=$(cat "$d/op"); kind=$(cat "$d/kind" 2>/dev/null); size=$(cat "$d/size" 2>/dev/null); rpid=$(cat "$d/rpid" 2>/dev/null)
   alive && run=true
@@ -109,15 +127,16 @@ job_json() {   # stanje jednog posla
   if [ $run = false ]; then
     case $phase in done|failed) ;; *) phase=failed; err="Posao na NAS-u je prekinut" ;; esac
   fi
+  [ $run = true ] && [ "$phase" = copy ] && [ -n "${SSH_CMD:-}" ] && tun=true
   st=$(tail -n 40 "$d/copy.log" 2>/dev/null | jq -cR 'fromjson? | .stats // empty' 2>/dev/null | tail -n1)
   if [ $run = true ] && [ -n "$rpid" ]; then
     conns=$(ss -tnpH state established 2>/dev/null | grep -c "pid=$rpid,")
     [ "$phase" = check ] && rd=$(sed -n 's/^rchar: //p' "/proc/$rpid/io" 2>/dev/null)
   fi
   jq -cn --arg n "$name" --arg op "$op" --arg k "$kind" --arg ph "$phase" --arg e "$err" --argjson s "${st:-null}" --argjson c "${conns:-0}" \
-     --argjson rd "${rd:-0}" --argjson sz "${size:-0}" '
+     --argjson rd "${rd:-0}" --argjson sz "${size:-0}" --argjson t $tun '
     {name:$n, kind:$k, op:$op, phase:$ph, error:$e, size:$sz, bytes:($s.bytes//0), total:($s.totalBytes//0),
-     speed:([$s.transferring[]?|(.speedAvg//.speed//0)]|add//0), avg:($s.speed//0), eta:$s.eta, conns:$c, check_read:$rd}'
+     speed:([$s.transferring[]?|(.speedAvg//.speed//0)]|add//0), avg:($s.speed//0), eta:$s.eta, conns:$c, files:(if $t then ([$s.transferring[]?]|length) else 0 end), check_read:$rd}'
 }
 
 # --------------------------------------------------------------------- naredbe ---

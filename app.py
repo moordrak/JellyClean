@@ -21,7 +21,7 @@ import urllib.request
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.12.0"
+APP_VERSION = "2.13.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -863,6 +863,9 @@ def trash_empty(path=None, older_than_days=None):
 # --------------------------------------------------------------------------
 
 
+POSTER_SLOTS = threading.BoundedSemaphore(8)   # najviše toliko postera odjednom, da Jellyfin ne zaguši
+
+
 class JfDb:
     """DATA_DIR/jellyfin.db: zadnje pročitani popis iz Jellyfina i oznake gledanja po korisniku.
     Nakon pokretanja popis je odmah tu, a u bazu se upisuje samo ono što se promijenilo.
@@ -1028,12 +1031,12 @@ class Jellyfin:
         self.plugin_skipped = 0
         self.progress = None   # napredak sinkronizacije za sučelje (faza, korisnik, stavke)
         self.last_duration = None
-        self.db = JfDb(CFG["data_dir"])
+        self.db = JfDb(cur_server().data_dir)   # svaki server ima svoju bazu
 
     def enabled(self):
         return bool(CFG["jf_url"] and CFG["jf_key"])
 
-    def req(self, method, path, params=None, body=None, timeout=60):
+    def req(self, method, path, params=None, body=None, timeout=60, binary=False):
         url = CFG["jf_url"] + path
         if params:
             url += "?" + urllib.parse.urlencode(params)
@@ -1052,10 +1055,13 @@ class Jellyfin:
         try:
             with urllib.request.urlopen(r, timeout=timeout, context=ctx) as resp:
                 raw = resp.read()
+                ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         except Exception as e:
             dbg(f"Jellyfin {method} {path} {_dbg_params(params)} → greška nakon {time.monotonic() - t0:.2f}s: {e}")
             raise
         dbg(f"Jellyfin {method} {path} {_dbg_params(params)} → {len(raw)} B, {time.monotonic() - t0:.2f}s")
+        if binary:
+            return raw, ctype
         if True:
             if not raw:
                 return None
@@ -1063,6 +1069,20 @@ class Jellyfin:
                 return json.loads(raw)
             except ValueError:
                 return None
+
+    def poster(self, iid):
+        """Smanjeni poster naslova s popisa: (slika, vrsta) ili None ako ga nema."""
+        if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", iid) or (iid not in self.items and iid not in self.series):
+            return None
+        try:
+            with POSTER_SLOTS:
+                raw, ctype = self.req("GET", f"/Items/{iid}/Images/Primary",
+                                      {"fillWidth": 300, "fillHeight": 450, "quality": 85}, timeout=20, binary=True)
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            raise
+        return (raw, ctype) if raw and ctype in ("image/jpeg", "image/png", "image/webp") else None
 
     def library_refresh(self):
         try:
@@ -1119,7 +1139,7 @@ class Jellyfin:
                     return False
                 self.items, self.series, self.users = recs, series, [r[0] for r in users.values()]
                 self.synced = meta["synced"]
-            log(f"Popis učitan iz baze: {len(recs)} stavki, {len(users)} korisnika, stanje od {meta['synced']}")
+            log(f"Popis učitan iz baze ({cur_server().name}): {len(recs)} stavki, {len(users)} korisnika, stanje od {meta['synced']}")
             return True
         except Exception as e:
             log("Popis se ne može učitati iz baze:", e)
@@ -1406,7 +1426,7 @@ class Jellyfin:
                 note = f"u bazu upisano promjena: {n}"
             except Exception as e:
                 note = f"baza nije zapisana: {e}"
-            log(f"Jellyfin sinkroniziran: {len(items)} stavki, {len(series)} serija, {len(users)} korisnika "
+            log(f"Jellyfin sinkroniziran ({cur_server().name}): {len(items)} stavki, {len(series)} serija, {len(users)} korisnika "
                 f"(ponovno pročitano {reread}), {note} ({self.last_duration:.0f} s)")
         except urllib.error.HTTPError as e:
             self.error = f"HTTP {e.code}: {e.reason}"
@@ -6857,7 +6877,7 @@ ONLINE_AGENT_SRC = os.path.join(BASE_DIR, "proxmox", "jellyclean-online-agent.sh
 ONLINE_TOKENS = {}   # token -> istek
 ONLINE_STEPS = ("check", "copy", "compare", "jellyfin", "marks", "radarr", "trash")
 ONLINE_TEXT = ("name", "local", "view", "nas_local", "nas_view", "rclone_conf", "remote", "owner", "quiet",
-               "radarr_url", "tracearr_url", "sonarr_url", "tv_local", "tv_view", "tv_nas_local", "tv_nas_view", "tv_remote")
+               "radarr_url", "tracearr_url", "sonarr_url", "tv_local", "tv_view", "tv_nas_local", "tv_nas_view", "tv_remote", "ssh_cmd")
 ONLINE_SECRET = ("radarr_key", "tracearr_key", "sonarr_key")
 ONLINE_KINDS = ("movie", "series")
 ONLINE_DIRS = ("local", "view", "nas_local", "nas_view", "remote")
@@ -6921,6 +6941,7 @@ class OnlineTool:
                 for k in ONLINE_TEXT + ONLINE_SECRET:
                     st.setdefault(k, "")
                 st.setdefault("parallel", 2)
+                st.setdefault("files", 1)
                 self._cfg = st
             return dict(self._cfg)
 
@@ -6953,6 +6974,8 @@ class OnlineTool:
             for k in ("remote", "tv_remote"):
                 if st[k] and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_ .+@-]*:[^\x00-\x1f]*", st[k]):
                     raise OnlineError("Pohrana se upisuje kao naziv:mapa, npr. pohrana:media/movies")
+            if re.search(r"[\x00-\x1f]", st["ssh_cmd"]) or len(st["ssh_cmd"]) > 500:
+                raise OnlineError("SSH naredba mora biti u jednom retku")
             if st["owner"] and not re.fullmatch(r"\d{1,7}:\d{1,7}", st["owner"]):
                 raise OnlineError("Vlasnik se upisuje kao broj:broj, npr. 99:100")
             if st["quiet"] and not self._quiet_range(st["quiet"]):
@@ -6970,6 +6993,8 @@ class OnlineTool:
                         raise OnlineError("Filmovi i serije moraju imati odvojene mape")
             if "parallel" in body:
                 st["parallel"] = max(1, min(4, int(body.get("parallel") or 2)))
+            if "files" in body:
+                st["files"] = max(1, min(8, int(body.get("files") or 1)))
             for k in ONLINE_SECRET:
                 v = str(body.get(k) or "").strip()
                 if v:
@@ -6983,7 +7008,7 @@ class OnlineTool:
     def public(self):
         st = self.load()
         out = {k: st[k] for k in ONLINE_TEXT}
-        out.update(parallel=st["parallel"], host=st.get("host") or "", port=st.get("port") or 22, ip=st.get("ip"),
+        out.update(parallel=st["parallel"], files=st["files"], host=st.get("host") or "", port=st.get("port") or 22, ip=st.get("ip"),
                    verified=st.get("verified"), has_radarr_key=bool(st["radarr_key"]), has_tracearr_key=bool(st["tracearr_key"]),
                    has_sonarr_key=bool(st["sonarr_key"]),
                    roots=[{"label": l, "path": r.rstrip("/")} for l, r in CFG["media"]])
@@ -7008,6 +7033,20 @@ class OnlineTool:
         st = self._cfg or self.load()
         x = "tv_" if kind == "series" else ""
         return (st[x + "local"], st[x + "view"]) if st[x + "local"] and st[x + "view"] else None
+
+    def place(self, p):
+        """Gdje je naslov: "online", "nas" (praćena medijska mapa) ili "other"."""
+        for kind in ONLINE_KINDS:
+            r = self.roots(kind)
+            if r and (p or "").startswith(r[1] + "/"):
+                return "online"
+        return "nas" if any((p or "").startswith(r.rstrip("/") + "/") for _, r in CFG["media"]) else "other"
+
+    def place_name(self):
+        """Naziv online pohrane za prikaz uz naslove; prazno dok nije postavljena."""
+        if not any(self.roots(k) for k in ONLINE_KINDS):
+            return ""
+        return (self._cfg or self.load()).get("name") or "Online"
 
     @property
     def kind(self):
@@ -7167,7 +7206,8 @@ class OnlineTool:
         q = shlex.quote
         conf = "\n".join(f"{k}={q(v)}" for k, v in (("RCLONE_CONF", st["rclone_conf"]), ("REMOTE", st["remote"]),
                          ("LOCAL", st["nas_local"]), ("VIEW", st["nas_view"]), ("OWNER", st["owner"]), ("INST", st["inst"]), ("TV_REMOTE", st["tv_remote"]),
-                         ("TV_LOCAL", st["tv_nas_local"]), ("TV_VIEW", st["tv_nas_view"])))
+                         ("TV_LOCAL", st["tv_nas_local"]), ("TV_VIEW", st["tv_nas_view"]),
+                         ("FILES", str(st["files"])), ("SSH_CMD", st["ssh_cmd"])))
         if re.search(r"^JC_(AGENT|CONF)_EOF$", agent + "\n" + conf, re.M):
             raise OnlineError("skripta sadrži graničnik heredoca")
         return f"""#!/bin/bash
@@ -7595,6 +7635,16 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
         log("Online Storage: prekid zatražen")
         return self.job_status()
 
+    def dismiss(self, jid):
+        """Zatvorena poruka o završenom poslu ostaje zatvorena. Dok je na pohrani neiskorištena kopija, poruka se
+        nakon osvježavanja vraća, jer su u njoj gumbi za ponovni pokušaj i brisanje te kopije."""
+        with self.lock:
+            j = self.job
+            if j and j.get("finished") and j["id"] == jid and not any(f.get("copy_left") for f in j["films"]):
+                j["closed"] = True
+                self._save_job()
+        return self.job_status()
+
     def drop(self, folder):
         """Obriši gotovu, ali neiskorištenu kopiju filma kojem kasniji korak nije uspio."""
         with self.lock:
@@ -7618,7 +7668,7 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
             # oznake i popisi za kasnije korake mogu biti veliki, a stranici ne trebaju
             j = json.loads(json.dumps({**self.job, "films": [{k: v for k, v in f.items() if k not in ("marks", "sets", "old_ids")}
                                                              for f in self.job["films"]]}))
-        speed = conns = 0
+        speed = conns = files = 0
         done = total = 0
         for f in j["films"]:
             lv = self.live.get(f["folder"]) if f["state"] == "running" else None
@@ -7628,16 +7678,18 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
                 size = lv.get("size") or size
                 if f["step"] == "copy":
                     got = min(lv.get("bytes") or 0, size)
-                    f["live"] = {"bytes": got, "size": size, "speed": lv.get("speed") or 0, "conns": lv.get("conns") or 0}
+                    f["live"] = {"bytes": got, "size": size, "speed": lv.get("speed") or 0, "conns": lv.get("conns") or 0,
+                                 "files": lv.get("files") or 0}
                 elif f["step"] == "compare":
                     f["live"] = {"pct": min(99, int(100 * (lv.get("check_read") or 0) / size)) if size else 0,
                                  "conns": lv.get("conns") or 0, "speed": 0}
                 speed += (f.get("live") or {}).get("speed") or 0
                 conns += (f.get("live") or {}).get("conns") or 0
+                files += (f.get("live") or {}).get("files") or 0
             if f["state"] in ("waiting", "running", "done"):
                 done += got
                 total += size
-        j.update(speed=speed, conns=conns, bytes=done, total=total, eta=int((total - done) / speed) if speed > 0 else None,
+        j.update(speed=speed, conns=conns, files=files, bytes=done, total=total, eta=int((total - done) / speed) if speed > 0 else None,
                  live_error=self.live_err if self.active() else None)
         return j
 
@@ -8370,6 +8422,7 @@ def overview():
             "jellyfin": {"enabled": JF.enabled(), "synced": JF.synced, "error": JF.error,
                          "running": JF.running, "server": JF.server, "users": JF.users,
                          "items": len(JF.items), "series": len(JF.series),
+                         "movies": sum(r["type"] == "Movie" for r in list(JF.items.values())),
                          "progress": JF.progress, "last_duration": JF.last_duration},
             "jfconfig": {"enabled": JFC.enabled(), "host": CFG["ssh_host"], "path": CFG["jf_config"]},
             "config": {"allow_delete": CFG["allow_delete"], "trash": CFG["trash"],
@@ -8436,11 +8489,28 @@ def jf_list():
             orphans.sort(key=lambda x: -x["size"])
         missing = [{"id": r["id"], "name": r["name"], "series": r["series"], "path": r["path"]}
                    for r in JF.items.values() if r["path"] and not r.get("on_disk")]
+        # mape koje JellyClean ne prati (npr. najave filmova) nisu greška, osim kad je izvan medijskih mapa
+        # barem pola popisa: tada je vjerojatno krivi PATH_MAP
+        mapped = [str(b).rstrip("/") + "/" for _, b in CFG["path_map"] if str(b).rstrip("/")]
+
+        def tracked(p):
+            return bool(media_root_for(p)) or any(p.startswith(b) for b in mapped)
+        outside = [m for m in missing if not tracked(m["path"])]
+        if outside and len(outside) * 2 < len(JF.items):
+            missing = [m for m in missing if tracked(m["path"])]
+        else:
+            outside = []
+    for x in movies:
+        x["place"] = ONLINE.place(x["path"])
+    for x in series:
+        x["place"] = ONLINE.place(x["path"])
     return {"users": JF.users, "synced": JF.synced, "error": JF.error, "running": JF.running,
-            "plugin_libs": JF.plugin_libs, "plugin_skipped": JF.plugin_skipped,
+            "online_name": ONLINE.place_name(), "plugin_libs": JF.plugin_libs, "plugin_skipped": JF.plugin_skipped,
             "movies": movies, "series": series, "orphans": orphans[:1000],
             "orphans_size": sum(o["size"] for o in orphans), "missing_on_disk": missing[:500],
-            "missing_count": len(missing), "path_map": CFG["path_map"], "hidden_count": len(HIDDEN.load())}
+            "missing_count": len(missing), "outside_count": len(outside),
+            "outside_dirs": sorted({os.path.dirname(os.path.dirname(m["path"])) for m in outside})[:3],
+            "path_map": CFG["path_map"], "hidden_count": len(HIDDEN.load())}
 
 
 # ---------------- prijava (sesije umjesto Basic auth popupa) ----------------
@@ -8657,7 +8727,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        if not any(k == "Cache-Control" for k, _ in headers or []):
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         for k, v in (headers or []):
             self.send_header(k, v)
@@ -8857,6 +8928,14 @@ class Handler(BaseHTTPRequestHandler):
                                         "series": len(JF.series), "last_duration": JF.last_duration})
             if u.path == "/api/jellyfin/hidden":
                 return self._send(200, {"items": jf_hidden_list()})
+            if u.path == "/api/jellyfin/poster":
+                try:
+                    img = JF.poster(q.get("id") or "")
+                except Exception as e:
+                    return self._send(502, {"error": f"Jellyfin: {e}"})
+                if not img:
+                    return self._send(404, {"error": "nema postera"})
+                return self._send(200, img[0], img[1], [("Cache-Control", "private, max-age=86400")])
             if u.path == "/api/jellyfin":
                 return self._send(200, jf_list())
             if u.path == "/api/jfconfig":
@@ -9140,6 +9219,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"job": ONLINE.start(body.get("op"), body.get("folders"), body.get("kind") or "movie")})
             if u.path == "/api/online/cancel":
                 return self._send(200, {"job": ONLINE.cancel()})
+            if u.path == "/api/online/dismiss":
+                return self._send(200, {"job": ONLINE.dismiss(body.get("id"))})
             if u.path == "/api/online/drop":
                 return self._send(200, {"job": ONLINE.drop(body.get("folder"))})
             if u.path == "/api/online/trash/empty":
@@ -9232,6 +9313,7 @@ def main():
     sync_all_servers(background=True)
     CtxThread(target=scheduler, daemon=True).start()
     ONLINE.resume()
+    ThreadingHTTPServer.request_queue_size = 128   # stranica s posterima otvori puno veza odjednom (zadano je 5)
     srv = ThreadingHTTPServer((CFG["bind"], CFG["port"]), Handler)
     srv.daemon_threads = True
     try:

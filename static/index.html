@@ -51,7 +51,7 @@ td.path{font-family:var(--mono);font-size:12px;word-break:break-all}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 .toolbar input,.toolbar select{background:var(--panel2);border:1px solid var(--line);color:var(--text);padding:6px 9px;border-radius:7px;font:inherit}
-.toolbar input[type=number]{width:90px}
+.toolbar input[type=number]{width:90px}.toolbar [hidden]{display:none}
 .toolbar label{color:var(--muted);font-size:12.5px;display:flex;gap:6px;align-items:center}
 .crumbs{font-family:var(--mono);font-size:12.5px;margin-bottom:10px}
 .crumbs a{color:var(--accent);cursor:pointer;text-decoration:none}
@@ -357,6 +357,24 @@ header{gap:12px}
 .st-exp label:hover{background:rgba(255,255,255,.04)}
 .st-exp{max-height:200px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px;margin-bottom:6px}
 a.btn{text-decoration:none;display:inline-block}
+.seg{display:inline-flex}.seg .btn{border-radius:0}.seg .btn:first-child{border-radius:7px 0 0 7px}.seg .btn:last-child{border-radius:0 7px 7px 0;border-left:0}
+.seg .btn{display:inline-flex;align-items:center;padding:6px 10px}.seg svg{width:18px;height:18px;display:block}
+.seg .btn[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.pg-all{display:inline-flex;gap:8px;align-items:center;margin-bottom:12px;color:var(--muted);cursor:pointer}
+.pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:22px 16px}
+.pill.on{color:var(--accent);border-color:var(--accent)}.pill.nas{color:#cf9be3;border-color:#aa5cc3}.pgw{display:grid;gap:22px}.pc{min-width:0}
+.pc label{display:block;cursor:pointer}
+.pc .im{position:relative;aspect-ratio:2/3;border-radius:9px;overflow:hidden;background:var(--panel2);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;text-align:center;padding:12px;color:var(--muted);font-size:13px}
+.pc img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.pc input.sel{position:absolute;top:8px;left:8px;width:18px;height:18px;z-index:1;margin:0}
+.pc .im .pill{position:absolute;right:7px;bottom:7px;background:rgba(11,13,18,.88);z-index:1}
+.pc label:hover .im{border-color:var(--accent)}
+.pc label:has(input:checked) .im{outline:3px solid var(--accent);outline-offset:-1px}
+.pc label:has(input:focus-visible) .im{outline:2px solid var(--text);outline-offset:2px}
+.pc .nm{margin-top:7px;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.pc .in{margin:5px 0 0;font-size:12px}.pc .in div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 8px;padding:2px 0}.pc .in dt{color:var(--muted)}.pc .in dd{margin:0 0 0 auto;text-align:right}
+.pc .btn{margin-top:6px;font-size:12px;padding:4px 8px;white-space:normal}
+@media(max-width:600px){.pg{grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:18px 12px}}
 /* ---- online storage ---- */
 .on-tabs{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .on-tabs button{background:var(--panel2);border:0;color:var(--muted);padding:7px 14px;cursor:pointer;font:inherit}
@@ -474,13 +492,16 @@ a.btn{text-decoration:none;display:inline-block}
         <option value="never">Nitko nije pogledao</option>
         <option value="stale">Nije gledano X dana</option>
       </select>
-      <label>X dana <input type="number" id="jf-days" value="180"></label>
+      <select id="jf-place" aria-label="Lokacija" hidden></select>
+      <label id="jf-days-l" hidden>X dana <input type="number" id="jf-days" value="180"></label>
       <label>Traži <input id="jf-q"></label>
       <label>Sortiraj <select id="jf-sort"></select></label>
+      <span class="seg" id="jf-view" role="group" aria-label="Prikaz"><button class="btn" data-v="list" title="Lista" aria-label="Lista"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button><button class="btn" data-v="grid" title="Posteri" aria-label="Posteri"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="3" width="6.5" height="8" rx="1"/><rect x="13.5" y="3" width="6.5" height="8" rx="1"/><rect x="4" y="13.5" width="6.5" height="8" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="8" rx="1"/></svg></button></span>
     </span>
     <button class="btn" id="jf-sync">Osvježi iz Jellyfina</button>
     <span class="sub" id="jf-sum"></span>
   </div>
+  <div id="jf-grid" hidden></div>
   <div class="card" style="padding:0"><table id="jf-table"><thead></thead><tbody></tbody></table></div>
 </section>
 
@@ -924,7 +945,7 @@ function updateSel(){
   $('#perm-wrap').style.display = OV && OV.config.trash && !jfRm ? '' : 'none';
   $('#sel-del').textContent = jfRm ? 'Ukloni iz Jellyfina…' : 'Obriši odabrano';
 }
-function clearSel(){ SEL.clear(); $$('input.sel').forEach(c=>c.checked=false); $$('thead input[type=checkbox]').forEach(c=>c.checked=false); updateSel(); }
+function clearSel(){ SEL.clear(); $$('input.sel').forEach(c=>c.checked=false); $$('thead input[type=checkbox],#jf-all').forEach(c=>c.checked=false); updateSel(); }
 document.addEventListener('change', e=>{
   const c=e.target; if(!c.classList.contains('sel')) return;
   const key=c.dataset.key, size=Number(c.dataset.size||0);
@@ -1049,7 +1070,10 @@ function renderOverview(){
   q.push(card('Smeće', fmt(OV.junk.size), `${OV.junk.count} datoteka (sample, .part, .exe…)`, 'junk'));
   q.push(card('Duplikati', fmt(OV.duplicates.size), `${OV.duplicates.count} grupa – moguća ušteda`, 'junk'));
   q.push(card('Prazne mape', OV.empty_dirs, 'mapa bez datoteka', 'junk'));
-  if(OV.jellyfin.enabled) q.push(card('Jellyfin', OV.jellyfin.items.toLocaleString('hr-HR')+' stavki', OV.jellyfin.running?'sinkronizacija: '+jfProgText(OV.jellyfin.progress):OV.jellyfin.synced?`${OV.jellyfin.series} serija · korisnici: ${esc(OV.jellyfin.users.join(', '))}`:'nije sinkronizirano', 'jellyfin'));
+  if(OV.jellyfin.enabled){
+    const j=OV.jellyfin, n=(x,a,b,c)=>x.toLocaleString('hr-HR')+' '+(x%10===1&&x%100!==11?a:x%10>1&&x%10<5&&(x%100<12||x%100>14)?b:c);
+    q.push(card('Jellyfin', n(j.items,'stavka','stavke','stavki'), j.synced?[n(j.series,'serija','serije','serija'),n(j.movies,'film','filma','filmova'),n(j.users.length,'korisnik','korisnika','korisnika')].join(' · '):j.running?'sinkronizacija: '+jfProgText(j.progress):'nije sinkronizirano', 'jellyfin'));
+  }
   if(OV.jfconfig && OV.jfconfig.enabled) q.push(card('Jellyfin config', esc(OV.jfconfig.host), 'cache, slike, logovi, metadata', 'jfconfig'));
   $('#ov-quick').innerHTML = q.join('');
   const jfd = OV.roots.filter(r=>r.kind==='jellyfin');
@@ -1103,7 +1127,7 @@ bindAll('#f-all','#f-table');
 // ---------------- jellyfin ----------------
 let jfSort = {key:'size', dir:-1};
 $('#jf-kind').onchange = ()=>{ clearSel(); renderJf(); };
-['#jf-filter','#jf-days','#jf-q'].forEach(s=>$(s).oninput=()=>renderJf());
+['#jf-filter','#jf-place','#jf-days','#jf-q'].forEach(s=>$(s).oninput=()=>renderJf());
 $('#jf-sync').onclick = async ()=>{ try{ await api('/api/jellyfin/sync',{}); toast('Sinkronizacija pokrenuta'); JF_WAS_RUNNING=true; setTimeout(jfStatus,700); }catch(e){ toast(e.message,true) } };
 async function loadJf(){
   if(OV && !OV.jellyfin.enabled){ $('#jf-notes').innerHTML='<div class="note warn">Jellyfin nije podešen. Postavi JELLYFIN_URL i JELLYFIN_API_KEY (Jellyfin → Nadzorna ploča → API ključevi).</div>'; $('#jf-table thead').innerHTML=''; $('#jf-table tbody').innerHTML=''; return; }
@@ -1111,6 +1135,7 @@ async function loadJf(){
   const n=[];
   if(JFD.error) n.push(`<div class="note warn">Jellyfin: ${esc(JFD.error)}</div>`);
   if(JFD.plugin_skipped>0) n.push(`<div class="note">Preskočeno ${JFD.plugin_skipped.toLocaleString('hr-HR')} stavki iz plugin biblioteka (${(JFD.plugin_libs||[]).map(p=>'„'+esc(p.name)+'” · '+esc(p.plugin)).join(', ')}). To su kopije, odnosno symlinkovi postojećih filmova i serija, pa se ne prikazuju dvaput i ne prijavljuju kao greške.</div>`);
+  if(JFD.outside_count>0) n.push(`<div class="note">${JFD.outside_count} Jellyfin stavki je u mapama koje JellyClean ne prati (${JFD.outside_dirs.map(d=>`<code>${esc(d)}</code>`).join(', ')}). To nije greška, samo se za njih ne provjerava disk.</div>`);
   if(JFD.missing_count>0) n.push(`<div class="note warn">${JFD.missing_count} Jellyfin stavki ne postoji na putanji koju ovaj servis vidi (npr. <code>${esc(JFD.missing_on_disk[0].path)}</code>). Ako Jellyfin i JellyClean montiraju medije na različite putanje, postavi <b>PATH_MAP</b>. Detalje i ispravak nađi u kartici <a href="#" data-tabgo="paths" style="color:var(--accent)">Provjera putanja</a>.</div>`);
   $('#jf-notes').innerHTML=n.join('');
   renderJf();
@@ -1158,6 +1183,7 @@ async function jfStatus(){
   else if(JF_WAS_RUNNING){ JF_WAS_RUNNING=false; toast('Sinkronizacija s Jellyfinom završena'); loadOverview(); loadJf(); }
 }
 function jfFilter(r){
+  const pl=$('#jf-place').value; if(pl && r.place!==pl) return false;
   const f=$('#jf-filter').value, days=Number($('#jf-days').value||0), q=$('#jf-q').value.toLowerCase(), nu=JFD.users.length;
   if(q && !((r.name||'')+' '+(r.path||'')).toLowerCase().includes(q)) return false;
   const watchedAll = r.watched_all!==undefined && typeof r.watched_all==='boolean' ? r.watched_all : (r.episodes? r.watched_all>=r.episodes : false);
@@ -1192,9 +1218,78 @@ $('#jf-sort').onchange = e => { const [k,d]=e.target.value.split(':'); jfSort={k
 function sortRows(rows){ const {key,dir}=jfSort, g = JF_SORTKEY[key] || (r=>r[key]); return rows.sort((a,b)=>{ let x=g(a),y=g(b); if(x==null||x==='') return 1; if(y==null||y==='') return -1; return (x>y?1:x<y?-1:0)*dir; }); }
 function th(key,label,num){ return `<th class="${num?'num':''}" data-sort="${key}">${label}${jfSort.key===key?(jfSort.dir>0?' ▲':' ▼'):''}</th>`; }
 function lastPlayed(r){ const d=ago(r.last_played); return d===null?'<span class="muted">nikad</span>':`${fdate(r.last_played)} <span class="muted">(${Math.round(d)} d)</span>`; }
+let JF_VIEW='list'; try{ JF_VIEW=localStorage.getItem('jc-jf-view')==='grid'?'grid':'list'; }catch(e){}
+$$('#jf-view button').forEach(b=>b.onclick=()=>{ JF_VIEW=b.dataset.v; try{ localStorage.setItem('jc-jf-view',JF_VIEW); }catch(e){} renderJf(); });
+// naslov bez postera (ili kad Jellyfin ne odgovara): ostaje ispisano ime
+$('#jf-grid').addEventListener('error', e=>{ if(e.target.tagName==='IMG') e.target.remove(); }, true);
+function jfCard(r, mode, info, extra){
+  const src='/api/jellyfin/poster?id='+encodeURIComponent(r.id)+(SRV?'&srv='+encodeURIComponent(SRV):'');
+  return `<div class="pc"><label title="${esc(r.path||r.name)}"><div class="im">${esc(r.name)}<img loading="lazy" decoding="async" alt="" src="${esc(src)}">${r.on_disk?`<input type="checkbox" class="sel" data-mode="${mode}" data-key="${esc(r.id)}" data-size="${r.size||0}" aria-label="Odaberi: ${esc(r.name)}">`:''}${r.on_disk||r.place==='other'?'':'<span class="pill bad">nije na disku</span>'}</div>
+    <div class="nm">${esc(r.name)}${r.year?` <span class="muted">(${r.year})</span>`:''}</div></label><dl class="in">${info.map(([k,v])=>`<div><dt>${k}</dt><dd>${v}</dd></div>`).join('')}</dl>${extra||''}</div>`;
+}
+// Posteri: iscrtani su samo redovi blizu ekrana, ostali su prazna mjesta iste visine (inače tisuće slika ostanu u memoriji).
+const JFG={rows:[],card:null,cols:1,io:null,est:0};
+const JFG_ROWS=3;   // redova u jednom bloku
+function jfgCols(){ const g=$('#jf-grid .pg'); return g&&g.clientWidth ? getComputedStyle(g).gridTemplateColumns.split(' ').length : 1; }
+function jfgFill(el){
+  if(el.firstChild) return;
+  const n=JFG.cols*JFG_ROWS, a=Number(el.dataset.i)*n;
+  el.innerHTML=JFG.rows.slice(a,a+n).map(JFG.card).join(''); el.style.height='';
+  el.querySelectorAll('input.sel').forEach(c=>c.checked=SEL.has(c.dataset.key));
+}
+function jfgEmpty(el){
+  if(!el.firstChild || el.contains(document.activeElement)) return;
+  const h=el.offsetHeight; if(!h) return;
+  el.style.height=h+'px'; el.textContent='';
+}
+function jfgBuild(first){
+  const w=$('#jf-grid .pgw'); if(!w) return;
+  if(JFG.io) JFG.io.disconnect();
+  w.innerHTML='<div class="pg" data-i="0"></div>'; JFG.cols=jfgCols(); jfgFill(w.firstChild);
+  const n=JFG.cols*JFG_ROWS, k=Math.ceil(JFG.rows.length/n), h=w.firstChild.offsetHeight||JFG.est||1000; JFG.est=h;
+  let t=''; for(let i=1;i<k;i++) t+=`<div class="pg" data-i="${i}" style="height:${i===k-1?Math.round(h*Math.ceil((JFG.rows.length-i*n)/JFG.cols)/JFG_ROWS):h}px"></div>`;
+  w.insertAdjacentHTML('beforeend',t);
+  if(first>0){ const el=w.children[Math.floor(first/n)]; if(el){ jfgFill(el); el.scrollIntoView(); } }
+  JFG.io=new IntersectionObserver(es=>es.forEach(e=>e.isIntersecting?jfgFill(e.target):jfgEmpty(e.target)),{rootMargin:'1000px 0px'});
+  for(const el of w.children) JFG.io.observe(el);
+}
+// drugi broj stupaca (promjena širine prozora): složi ponovno i ostani kod istih naslova
+new ResizeObserver(()=>{
+  if($('#jf-grid').hidden || !$('#jf-grid .pgw') || !$('#jf-grid').clientWidth || jfgCols()===JFG.cols) return;
+  const el=[...$$('#jf-grid .pg')].find(x=>x.getBoundingClientRect().bottom>0), at=el&&el.getBoundingClientRect().top<0 ? Number(el.dataset.i)*JFG.cols*JFG_ROWS : 0;
+  jfgBuild(at);
+}).observe($('#jf-grid'));
+function jfPlace(r){ return JFD.online_name ? [['Lokacija', r.place==='online'?`<span class="pill on">${esc(JFD.online_name)}</span>`:r.place==='nas'?'<span class="pill nas">NAS</span>':'<span class="pill bad" title="mapa koju JellyClean ne prati">druga mapa</span>']] : []; }
+function jfGrid(rows, mode, card, empty){
+  $('#jf-table thead').innerHTML=''; $('#jf-table tbody').innerHTML='';
+  Object.assign(JFG,{rows,card});
+  const g=$('#jf-grid');
+  if(!rows.length){ if(JFG.io) JFG.io.disconnect(); g.innerHTML=`<div class="card empty">${empty}</div>`; return; }
+  g.innerHTML='<label class="pg-all"><input type="checkbox" id="jf-all"> Odaberi sve prikazano</label><div class="pgw"></div>';
+  jfgBuild(0);
+  // odabir ide po cijelom popisu, i za naslove koji trenutno nisu iscrtani
+  $('#jf-all').onchange=e=>{
+    const on=e.target.checked, scope=mode.slice(3);
+    if(SEL.size && !(SEL_MODE==='jf' && SEL_SCOPE===scope)) SEL.clear();
+    SEL_MODE='jf'; SEL_SCOPE=scope;
+    JFG.rows.forEach(r=>{ if(r.on_disk){ if(on) SEL.set(String(r.id),r.size||0); else SEL.delete(String(r.id)); } });
+    jfKeepSel(); updateSel();
+  };
+}
+$('#jf-grid').addEventListener('click', e=>{ const b=e.target.closest('[data-sw]'); if(b) removeDialog({ids:[b.dataset.sw], scope:'series_watched'}); });
+function jfKeepSel(){ $$('#tab-jellyfin input.sel').forEach(c=>c.checked=SEL.has(c.dataset.key)); }
+// filtar lokacije postoji samo kad je online pohrana postavljena
+function jfPlaceSel(kind){
+  const sel=$('#jf-place'), old=sel.value, on=!!JFD.online_name;
+  sel.hidden=!on; $('#jf-days-l').hidden=$('#jf-filter').value!=='stale';
+  const o=on?[['','Sve lokacije'],['nas','NAS'],['online',JFD.online_name],...((JFD[kind]||[]).some(x=>x.place==='other')?[['other','Druga mapa']]:[])]:[['','']];
+  sel.innerHTML=o.map(([v,t])=>`<option value="${v}">${esc(t)}</option>`).join(''); sel.value=o.some(x=>x[0]===old)?old:'';
+}
 function renderJf(){
   if(!JFD) return;
-  const kind=$('#jf-kind').value;
+  const kind=$('#jf-kind').value, grid=JF_VIEW==='grid' && (kind==='movies'||kind==='series');
+  $$('#jf-view button').forEach(b=>b.setAttribute('aria-pressed', b.dataset.v===JF_VIEW));
+  $('#jf-grid').hidden=!grid; $('#jf-table').parentNode.hidden=grid; if(!grid) $('#jf-grid').innerHTML='';
   $('#jf-filters').style.display = (kind==='movies'||kind==='series')?'contents':'none';
   const head=$('#jf-table thead'), body=$('#jf-table tbody');
   if(kind==='tasks') return renderTasks();
@@ -1206,20 +1301,30 @@ function renderJf(){
     bindAll('#jf-all','#jf-table'); return;
   }
   const nu = JFD.users.length;
-  fillSortSel(kind);
+  fillSortSel(kind); jfPlaceSel(kind);
   if(kind==='movies'){
     const rows = sortRows(JFD.movies.filter(jfFilter));
     $('#jf-sum').textContent = `${rows.length} filmova · ${fmt(rows.reduce((a,r)=>a+(r.size||0),0))}`;
+    if(grid) jfGrid(rows,'jf:item',r=>jfCard(r,'jf:item',[...jfPlace(r),['Veličina',fmt(r.size)],
+      ['Pogledali',(r.watched_all?`<span class="pill ok">svi (${nu})</span>`:r.played_by.length?`<span class="pill warn" title="${esc(r.played_by.join(', '))}">${r.played_by.length}/${nu}</span>`:'<span class="pill">nitko</span>')+(r.in_progress_by.length?` <span class="pill" title="${esc(r.in_progress_by.join(', '))}">u tijeku</span>`:'')],
+      ['Zadnje gledano',lastPlayed(r)],['Dodano',fdate(r.added)]]), 'Nema filmova po filtru');
+    else {
     head.innerHTML = `<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th>${th('name','Film')}${th('size','Veličina',1)}${th('watched','Pogledali')}${th('last_played','Zadnje gledano')}${th('added','Dodano')}</tr>`;
     body.innerHTML = rows.map(r=>`<tr><td>${r.on_disk?`<input type="checkbox" class="sel" data-mode="jf:item" data-key="${r.id}" data-size="${r.size||0}">`:''}</td>
-      <td>${esc(r.name)} ${r.year?`<span class="muted">(${r.year})</span>`:''}<div class="path muted">${esc(r.path)}</div>${r.on_disk?'':'<span class="pill bad">nije na disku</span>'}</td>
+      <td>${esc(r.name)} ${r.year?`<span class="muted">(${r.year})</span>`:''}<div class="path muted">${esc(r.path)}</div>${r.on_disk||r.place==='other'?'':'<span class="pill bad">nije na disku</span>'}</td>
       <td class="num">${fmt(r.size)}</td>
       <td>${r.watched_all?`<span class="pill ok">svi (${nu})</span>`:r.played_by.length?`<span class="pill warn" title="${esc(r.played_by.join(', '))}">${r.played_by.length}/${nu}</span>`:'<span class="pill">nitko</span>'}
           ${r.in_progress_by.length?`<span class="pill" title="${esc(r.in_progress_by.join(', '))}">u tijeku</span>`:''}</td>
       <td class="num">${lastPlayed(r)}</td><td class="num muted">${fdate(r.added)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Nema filmova po filtru</td></tr>';
+    }
   } else {
     const rows = sortRows(JFD.series.filter(jfFilter));
     $('#jf-sum').textContent = `${rows.length} serija · ${fmt(rows.reduce((a,r)=>a+(r.size||0),0))}`;
+    if(grid) jfGrid(rows,'jf:series',s=>jfCard(s,'jf:series',[...jfPlace(s),['Veličina',fmt(s.size)],['Odgledano (svi)',s.watched_all_size?fmt(s.watched_all_size):'–'],
+      ['Epizode',s.watched_all>=s.episodes?'<span class="pill ok">sve odgledano</span>':`<span class="pill">${s.watched_all}/${s.episodes}</span>`],
+      ['Zadnje gledano',lastPlayed(s)],['Dodano',fdate(s.added)]],
+      s.watched_all>0 && s.watched_all<s.episodes?`<button class="btn" data-sw="${esc(s.id)}" title="Ukloni iz Jellyfina ili obriši samo epizode koje su pogledali svi korisnici">Ukloni odgledane…</button>`:''), 'Nema serija po filtru');
+    else {
     head.innerHTML = `<tr><th style="width:28px"><input type="checkbox" id="jf-all"></th>${th('name','Serija')}${th('size','Veličina',1)}${th('watched_all_size','Odgledano (svi)',1)}${th('watched','Epizode')}${th('last_played','Zadnje gledano')}<th></th></tr>`;
     body.innerHTML = rows.map(s=>{
       const seasons = s.seasons.map(x=>`S${esc(x.season)}: ${x.watched_all}/${x.episodes} · ${fmt(x.size)}`).join(' &nbsp;|&nbsp; ');
@@ -1230,10 +1335,12 @@ function renderJf(){
       <td class="num">${lastPlayed(s)}</td>
       <td>${s.watched_all>0 && s.watched_all<s.episodes?`<button class="btn" data-sw="${esc(s.id)}" title="Ukloni iz Jellyfina ili obriši samo epizode koje su pogledali svi korisnici">Ukloni odgledane…</button>`:''}</td></tr>`;
     }).join('') || '<tr><td colspan="7" class="empty">Nema serija po filtru</td></tr>';
-    $$('[data-sw]').forEach(b=>b.onclick=()=>removeDialog({ids:[b.dataset.sw], scope:'series_watched'}));
+    }
+    $$('#jf-table [data-sw]').forEach(b=>b.onclick=()=>removeDialog({ids:[b.dataset.sw], scope:'series_watched'}));
   }
   $$('#jf-table th[data-sort]').forEach(h=>h.onclick=()=>{ const k=h.dataset.sort; jfSort = {key:k, dir: jfSort.key===k ? -jfSort.dir : (k==='name'?1:-1)}; renderJf(); });
-  bindAll('#jf-all','#jf-table');
+  jfKeepSel();
+  if(!grid) bindAll('#jf-all','#jf-table');
 }
 // ---------------- uklanjanje iz Jellyfina ----------------
 // payload {ids, scope} za stavke iz Jellyfina; hid = ID s popisa uklonjenih (tada samo brisanje datoteka)
@@ -2795,11 +2902,11 @@ function onStepsHtml(f,kind){
     const c=f.state==='done'||n<i?'ok':n===i?(bad?'bad':'now'):''; return `<span class="${c}">${c==='ok'?'✓':c==='bad'?'✕':c==='now'?'●':'○'} ${t}</span>`; }).join('')+'</div>';
 }
 function renderOnJob(){
-  const j=ON.job, box=$('#on-job'); if(!j||ON.hideJob===j.id){ box.innerHTML=''; return; }
+  const j=ON.job, box=$('#on-job'); if(!j||j.closed||ON.hideJob===j.id){ box.innerHTML=''; return; }
   const run=!j.finished, up=j.op==='up', ok=j.films.filter(f=>f.state==='done').length, bad=j.films.filter(f=>f.state==='failed').length;
   const pct=j.total?Math.floor(100*j.bytes/j.total):0;
   let h=`<div class="bk-job ${run?'':bad?'err':'ok'}"><div class="on-top"><b>${run?(j.cancel?'Prekidam…':up?'Prebacujem online':'Vraćam na NAS'):up?'Prebacivanje online je završilo':'Vraćanje na NAS je završilo'}</b><span class="muted">${ok} od ${j.films.length} gotovo</span>`;
-  if(run) h+=`<span class="big">${mbit(j.speed)}</span><span class="muted">veza: ${j.conns}</span><div class="spacer"></div><button class="btn danger" id="on-cancel" ${j.cancel?'disabled':''}>Prekini</button>`;
+  if(run) h+=`<span class="big">${mbit(j.speed)}</span><span class="muted">${j.files?`datoteka odjednom: ${j.files}`:`veza: ${j.conns}`}</span><div class="spacer"></div><button class="btn danger" id="on-cancel" ${j.cancel?'disabled':''}>Prekini</button>`;
   else h+=`<div class="spacer"></div><button class="btn" id="on-hide">Zatvori</button>`;
   h+='</div>';
   if(run) h+=`<div class="bar"><i style="width:${pct}%"></i></div><div class="sub">${pct} % · ${fmt(j.bytes)} od ${fmt(j.total)}${j.eta!=null?` · kopiranje još oko ${dur(j.eta)}`:''}</div>`;
@@ -2820,7 +2927,7 @@ function renderOnJob(){
   }
   box.innerHTML=h+'</div>';
   const c=$('#on-cancel'); if(c) c.onclick=async()=>{ if(!confirm('Prekinuti? Nedovršene kopije se brišu, originali ostaju. Ono čemu su kopiranje i usporedba već gotovi dovršava se do kraja.')) return; try{ ON.job=(await api('/api/online/cancel',{})).job; renderOnJob(); }catch(e){ toast(e.message,true); } };
-  const d=$('#on-hide'); if(d) d.onclick=()=>{ ON.hideJob=j.id; renderOnJob(); };
+  const d=$('#on-hide'); if(d) d.onclick=()=>{ ON.hideJob=j.id; renderOnJob(); api('/api/online/dismiss',{id:j.id}).catch(e=>toast(e.message,true)); };
   $$('[data-onretry]').forEach(x=>x.onclick=()=>onStart(j.op,[x.dataset.onretry],j.kind||'movie'));
   $$('[data-ondrop]').forEach(x=>x.onclick=async()=>{ if(!confirm('Obrisati kopiju? Original ostaje na mjestu.')) return; x.disabled=true; try{ ON.job=(await api('/api/online/drop',{folder:x.dataset.ondrop})).job; toast('Kopija je obrisana'); loadOn(); }catch(e){ toast(e.message,true); x.disabled=false; } });
 }
@@ -2899,6 +3006,9 @@ function renderOnSet(){
      <span>rclone postavke</span>${onIn('rclone_conf','/boot/config/pohrana/rclone.conf')}
      <span>Pohrana u rcloneu</span>${onIn('remote','pohrana:media/movies')}
      <span>Vlasnik datoteka</span>${onIn('owner','99:100')}
+     <span>Datoteka odjednom</span><select id="ons-files" style="max-width:100px">${[1,2,3,4,5,6,7,8].map(n=>`<option ${n===c.files?'selected':''}>${n}</option>`).join('')}</select>
+     <span>SSH naredba za rclone</span>${onIn('ssh_cmd','nije obavezno')}
+     <p class="sub" style="grid-column:1/-1;margin:0">Više datoteka odjednom ubrzava serije, ali bez SSH tunela svaka troši jednu vezu prema pohrani. Sa SSH naredbom sve ide kroz tunel, preko jedne veze. Nakon promjene ovih dviju postavki ponovi „Postavi pristup”.</p>
      <b style="grid-column:1/-1;margin-top:8px">Serije <span class="pill">nije obavezno</span></b>
      <span>Serije (JellyClean)</span><select id="ons-tv_local"><option value="">odaberi…</option>${c.roots.map(r=>`<option value="${esc(r.path)}" ${r.path===c.tv_local?'selected':''}>${esc(r.label)} · ${esc(r.path)}</option>`).join('')}</select>
      <span>Online mapa (JellyClean)</span>${onIn('tv_view','/mnt/nas/media/tv-online')}
@@ -2913,7 +3023,7 @@ function renderOnSet(){
     <div class="card" style="margin-top:14px"><h3>Sonarr</h3><p class="sub">Isto za serije. Iz Sonarra se vidi i je li serija završena i cijela, jer samo takve idu online.</p><div class="sr-form"><span>Adresa</span>${onIn('sonarr_url','https://sonarr.primjer.com')}<span>API ključ</span>${onKey('sonarr_key')}</div><button class="btn" data-ontest="sonarr">Spremi i provjeri</button> <span class="sub" id="ont-sonarr"></span></div>
     <div class="card" style="margin-top:14px"><h3>Tracearr <span class="pill">nije obavezno</span></h3><p class="sub">Broj gledanja i zadnje gledanje sa svih poslužitelja. Bez njega se koristi samo Jellyfin.</p><div class="sr-form"><span>Adresa</span>${onIn('tracearr_url','https://tracearr.primjer.com')}<span>API ključ</span>${onKey('tracearr_key')}</div><button class="btn" data-ontest="tracearr">Spremi i provjeri</button> <span class="sub" id="ont-tracearr"></span></div>
     <div class="toolbar" style="margin:14px 0 0"><button class="btn primary" id="ons-save">Spremi postavke</button></div></div></div>`;
-  const val=()=>{ const o={}; ['name','local','view','nas_local','nas_view','rclone_conf','remote','owner','quiet','radarr_url','tracearr_url','radarr_key','tracearr_key','sonarr_url','sonarr_key','tv_local','tv_view','tv_nas_local','tv_nas_view','tv_remote'].forEach(k=>o[k]=$('#ons-'+k).value.trim()); o.parallel=Number($('#ons-parallel').value); return o; };
+  const val=()=>{ const o={}; ['name','local','view','nas_local','nas_view','rclone_conf','remote','owner','quiet','radarr_url','tracearr_url','radarr_key','tracearr_key','sonarr_url','sonarr_key','tv_local','tv_view','tv_nas_local','tv_nas_view','tv_remote','ssh_cmd'].forEach(k=>o[k]=$('#ons-'+k).value.trim()); o.parallel=Number($('#ons-parallel').value); o.files=Number($('#ons-files').value); return o; };
   const save=async()=>{ ON.cfg=await api('/api/online/options',val()); ['radarr_key','tracearr_key','sonarr_key'].forEach(k=>{ const i=$('#ons-'+k); i.value=''; if(ON.cfg['has_'+k]) i.placeholder='spremljen - prazno = ostaje isti'; }); };
   $('#ons-save').onclick=async()=>{ try{ await save(); toast('Spremljeno'); ON_SET=true; $('#on-setbtn').click(); loadOn(); }catch(e){ toast(e.message,true); } };
   $$('[data-ontest]').forEach(b=>b.onclick=async()=>{ const o=$('#ont-'+b.dataset.ontest); b.disabled=true; o.textContent='Provjeravam…'; o.style.color='';
