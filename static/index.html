@@ -360,6 +360,8 @@ a.btn{text-decoration:none;display:inline-block}
 .seg{display:inline-flex}.seg .btn{border-radius:0}.seg .btn:first-child{border-radius:7px 0 0 7px}.seg .btn:last-child{border-radius:0 7px 7px 0;border-left:0}
 .seg .btn{display:inline-flex;align-items:center;padding:6px 10px}.seg svg{width:18px;height:18px;display:block}
 .seg .btn[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+/* mjesto za klizač je uvijek rezervirano: inače se širina (i broj stupaca postera) mijenja kad stranica nakratko postane kratka, pa se popis slaže u krug */
+html{scrollbar-gutter:stable}
 .pg-all{display:inline-flex;gap:8px;align-items:center;margin-bottom:12px;color:var(--muted);cursor:pointer}
 .pg{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:22px 16px}
 .pill.on{color:var(--accent);border-color:var(--accent)}.pill.nas{color:#cf9be3;border-color:#aa5cc3}.pgw{display:grid;gap:22px}.pc{min-width:0}
