@@ -5,6 +5,7 @@ JellyClean - pregled i čišćenje prostora na Jellyfin poslužitelju.
 Bez vanjskih ovisnosti (samo Python 3.9+ standardna biblioteka).
 Sva konfiguracija ide preko varijabli okruženja (vidi README.md).
 """
+import contextlib
 import base64
 import hashlib
 import heapq
@@ -23,7 +24,7 @@ import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.15.1"
+APP_VERSION = "2.16.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -7827,7 +7828,6 @@ class OnlineTool:
 
     def __init__(self):
         self.lock = threading.RLock()
-        self.finish_lock = threading.Lock()
         self.job = None
         self.live = {}
         self.live_at = 0
@@ -7837,6 +7837,7 @@ class OnlineTool:
         self._cfg = None
         self._about = (0, None)
         self._trash = (0, None)
+        self._lists_on = {}      # vrsta -> (kad je pročitano, datoteke na online pohrani)
         self._ids = (None, {})
         self._tr = {"at": 0, "map": {}, "error": None, "busy": False}
         self._so = {"at": 0, "map": None, "error": None}
@@ -7859,7 +7860,9 @@ class OnlineTool:
                 st = st if isinstance(st, dict) else {}
                 for k in ONLINE_TEXT + ONLINE_SECRET:
                     st.setdefault(k, "")
-                st.setdefault("parallel", 2)
+                for k in ("parallel_up", "parallel_down"):      # do 2.15 bio je jedan broj za oba smjera
+                    st.setdefault(k, st.get("parallel") or 2)
+                st.pop("parallel", None)
                 st.setdefault("files", 1)
                 self._cfg = st
             return dict(self._cfg)
@@ -7910,8 +7913,9 @@ class OnlineTool:
                 for x, y in ((st[i].rstrip("/"), st["tv_" + j].rstrip("/")) for i in ks for j in ks):
                     if x and y and (x == y or x.startswith(y + "/") or y.startswith(x + "/")):
                         raise OnlineError("Filmovi i serije moraju imati odvojene mape")
-            if "parallel" in body:
-                st["parallel"] = max(1, min(4, int(body.get("parallel") or 2)))
+            for k in ("parallel_up", "parallel_down"):
+                if k in body:
+                    st[k] = max(1, min(8, int(body.get(k) or 2)))
             if "files" in body:
                 st["files"] = max(1, min(8, int(body.get("files") or 1)))
             for k in ONLINE_SECRET:
@@ -7927,7 +7931,7 @@ class OnlineTool:
     def public(self):
         st = self.load()
         out = {k: st[k] for k in ONLINE_TEXT}
-        out.update(parallel=st["parallel"], files=st["files"], host=st.get("host") or "", port=st.get("port") or 22, ip=st.get("ip"),
+        out.update(parallel_up=st["parallel_up"], parallel_down=st["parallel_down"], files=st["files"], host=st.get("host") or "", port=st.get("port") or 22, ip=st.get("ip"),
                    verified=st.get("verified"), has_radarr_key=bool(st["radarr_key"]), has_tracearr_key=bool(st["tracearr_key"]),
                    has_sonarr_key=bool(st["sonarr_key"]),
                    roots=[{"label": l, "path": r.rstrip("/")} for l, r in CFG["media"]])
@@ -8431,12 +8435,13 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
         st = self.load()
         if not st.get("host"):
             return None
-        if time.time() - self._about[0] > 120 and not self._ov_busy:
+        if (time.time() - self._about[0] > 120 or self._trash[1] is None) and not self._ov_busy:
             self._ov_busy = True
 
             def work():
                 try:
                     self.about(fresh=True)
+                    self.remote_trash()
                     self._ov_err = None
                 except OnlineError as e:
                     self._ov_err = str(e)
@@ -8444,12 +8449,156 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
                     self._ov_busy = False
             threading.Thread(target=work, daemon=True).start()
         a = (self._about[1] or {}).get("remote") or {}
-        return {"name": st["name"], "total": a.get("total"), "used": a.get("used"), "free": a.get("free"), "error": self._ov_err}
+        return {"name": st["name"], "total": a.get("total"), "used": a.get("used"), "free": a.get("free"), "error": self._ov_err,
+                "trash": None if self._trash[1] is None else {"size": sum(i["size"] for i in self._trash[1]), "count": len(self._trash[1])},
+                "roots": [r[0] for r in map(self.roots, ONLINE_KINDS) if r]}
 
     def remote_trash(self, fresh=False):
         if fresh or time.time() - self._trash[0] > 300:
             self._trash = (time.time(), self._call("trashlist", timeout=120).get("items") or [])
         return self._trash[1]
+
+    # ------------------------------------------------- Preglednik: online strana ---
+    def _where(self, path):
+        """Putanja kakva bi bila na NAS-u -> (vrsta, mapa na NAS-u, online mapa, dio unutar nje)."""
+        path = str(path or "").rstrip("/")
+        for kind in ONLINE_KINDS:
+            r = self.roots(kind)
+            if r and (path == r[0] or path.startswith(r[0] + "/")):
+                rel = path[len(r[0]) + 1:]
+                if any(p in ("", ".", "..") or p[0] in ".-" or any(ord(c) < 32 or ord(c) == 127 for c in p) for p in rel.split("/") if rel):
+                    raise OnlineError("Neispravna putanja")
+                return kind, r[0], r[1], rel
+        raise OnlineError("Ova mapa nema svoju online mapu")
+
+    def _call4(self, cmd, kind, *args, timeout=120):
+        try:
+            return self._call(cmd, *args, *(["tv"] if kind == "series" else []), timeout=timeout)
+        except OnlineError as e:
+            if str(e) == "nepoznata naredba":
+                raise OnlineError("NAS treba noviji pomoćni program: u Postavkama Online Storagea ponovi 'Postavi pristup'")
+            raise
+
+    def _online_files(self, kind, fresh=False):
+        """Sve što je na online pohrani: [(putanja, veličina, vrijeme)]. Čita se tek kad zatreba, vrijedi 5 minuta."""
+        at, items = self._lists_on.get(kind, (0, None))
+        if fresh or items is None or time.time() - at > 300:
+            items = []
+            for p, size, mt in self._call4("list", kind).get("items") or []:
+                if any(x[0] in ".-" for x in p.split("/")):
+                    continue
+                try:
+                    t = int(datetime.fromisoformat(re.sub(r"\.\d+", "", mt).replace("Z", "+00:00")).timestamp())
+                except ValueError:
+                    t = 0
+                items.append((p, max(0, size or 0), t))
+            self._lists_on[kind] = (time.time(), items)
+        return items
+
+    def browse(self, path, fresh=False):
+        """Mapa na online pohrani, u istom obliku kao mapa na NAS-u. Vraća None ako je nema."""
+        kind, root, _, rel = self._where(path)
+        pre = rel + "/" if rel else ""
+        dirs, files = {}, []
+        for p, size, mt in self._online_files(kind, fresh):
+            if not p.startswith(pre):
+                continue
+            a, sep, _ = p[len(pre):].partition("/")
+            if sep:
+                d = dirs.setdefault(a, {"name": a, "path": f"{root}/{pre}{a}", "size": 0, "files": 0, "mtime": 0, "is_dir": True})
+                d["size"] += size
+                d["files"] += 1
+                d["mtime"] = max(d["mtime"], mt)
+            else:
+                files.append({"name": a, "path": f"{root}/{pre}{a}", "size": size, "mtime": mt, "nlink": 1, "is_dir": False})
+        if rel and not dirs and not files:
+            return None
+        label = next((lb for lb, r in CFG["media"] if r.rstrip("/") == root), root)
+        crumbs = [{"name": label, "path": root}]
+        for p in rel.split("/") if rel else []:
+            crumbs.append({"name": p, "path": crumbs[-1]["path"] + "/" + p})
+        return {"path": f"{root}/{rel}".rstrip("/"), "root": {"label": label, "path": root, "kind": "media"}, "crumbs": crumbs,
+                "children": sorted(dirs.values(), key=lambda d: -d["size"]), "file_entries": sorted(files, key=lambda f: -f["size"]),
+                "deletable": bool(CFG["allow_delete"])}
+
+    def discard(self, paths, dry=False):
+        """Brisanje iz Preglednika: odabrano ide u kantu na online pohrani."""
+        if not CFG["allow_delete"]:
+            raise OnlineError("Izmjene su isključene (ALLOW_DELETE=false)")
+        if self.active():
+            raise OnlineError("Prebacivanje je u tijeku - pričekaj da završi")
+        paths = [str(p).rstrip("/") for p in paths]
+        out, busy = [], None if dry else self._playing()
+        for p in dict.fromkeys(paths):
+            if any(p.startswith(x + "/") for x in paths):
+                continue      # odabrana je i cijela mapa iznad
+            r = {"path": p, "ok": False, "size": 0}
+            out.append(r)
+            try:
+                kind, root, view, rel = self._where(p)
+                if not rel:
+                    raise OnlineError("Cijela online mapa ne može se obrisati")
+                hit = [x for x in self._online_files(kind) if x[0] == rel or x[0].startswith(rel + "/")]
+                if not hit:
+                    raise OnlineError("Na online pohrani toga više nema")
+                r.update(size=sum(x[1] for x in hit), files=len(hit), on_nas=os.path.exists(p))
+                if not dry:
+                    top = rel.split("/")[0]
+                    who = next((u for q, u in busy if f"/{top}/" in q), None)
+                    if who:
+                        raise OnlineError(f"Upravo gleda {who}")
+                    self._call4("discard", kind, base64.urlsafe_b64encode(rel.encode()).decode(), timeout=300)
+                    self._changed(kind)
+                    self._drop_items(f"{view}/{rel}")
+                    self._notify(f"{view}/{rel}", "Deleted")
+                    log(f"Online Storage: u kantu na online pohrani - {rel} ({r['size']} B)")
+                r["ok"] = True
+            except OnlineError as e:
+                r["error"] = str(e)
+        return {"results": out, "name": self.place_name()}
+
+    def restore(self, path, kind):
+        """Vrati iz online kante ono što je obrisano u Pregledniku."""
+        if not CFG["allow_delete"]:
+            raise OnlineError("Izmjene su isključene (ALLOW_DELETE=false)")
+        if self.active():
+            raise OnlineError("Prebacivanje je u tijeku - pričekaj da završi")
+        kind = "series" if kind == "tv" else "movie"
+        r = self.roots(kind)
+        if not r or path not in [i["path"] for i in self.remote_trash(fresh=True) if (i.get("kind") == "tv") == (kind == "series")]:
+            raise OnlineError("U kanti toga više nema")
+        try:
+            self._call4("restore", kind, base64.urlsafe_b64encode(path.encode()).decode(), timeout=600)
+        finally:
+            self._changed(kind)
+        name = path.split("/", 1)[1]
+        self._notify(f"{r[1]}/{name}", "Created")
+        log(f"Online Storage: vraćeno iz kante na online pohrani - {name}")
+        return {"restored": name}
+
+    def _changed(self, kind):
+        self._lists_on.pop(kind, None)
+        self._trash = (0, None)
+
+    @staticmethod
+    def _drop_items(path):
+        """Popis iz Jellyfina odmah bez obrisanog, bez čekanja sljedeće sinkronizacije."""
+        for sv in SERVERS.all():
+            with use_server(sv), JF.lock:
+                for d in (JF.items, JF.series):
+                    for k in [k for k, i in d.items() if (i["path"] or "") == path or (i["path"] or "").startswith(path + "/")]:
+                        d.pop(k)
+
+    def trash_view(self):
+        """Kanta na online pohrani za karticu Kanta. Odvojeno od lokalne, da ona ne čeka NAS."""
+        st = self.load()
+        out = {"on": bool(st.get("host")), "name": self.place_name(), "allow": bool(CFG["allow_delete"]), "items": [], "error": None}
+        if out["on"]:
+            try:
+                out["items"] = self.remote_trash()
+            except OnlineError as e:
+                out["error"] = str(e)
+        return out
 
     def status(self):
         out = {"cfg": self.public(), "ready": False, "state": "none", "message": None, "about": None, "trash": [],
@@ -8614,10 +8763,11 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
 
     def _monitor(self):
         while self.active():
+            at = time.time()      # vrijedi trenutak pitanja: odgovor može opisivati stanje prije nego što je posao krenuo
             try:
                 r = self._call("status", timeout=20)
                 self.live = self._mine(r)
-                self.live_at, self.live_err = time.time(), None
+                self.live_at, self.live_err = at, None
             except OnlineError as e:
                 self.live_err = str(e)
             time.sleep(self.POLL if time.time() - self.seen_at < 10 else max(self.POLL, 4 * self.POLL))
@@ -8629,15 +8779,16 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
                 if f["state"] == "running":
                     f["state"] = "waiting"
             CtxThread(target=self._monitor, daemon=True).start()
-            ws = [CtxThread(target=self._worker, daemon=True) for _ in range(min(self.load()["parallel"], len(j["films"])))]
+            ws = [CtxThread(target=self._worker, daemon=True) for _ in range(min(self.load()["parallel_" + j["op"]], len(j["films"])))]
             for w in ws:
                 w.start()
             for w in ws:
                 w.join()
+            self._finish_all(j["op"])
             with self.lock:
                 j["finished"] = time.time()
                 self._save_job()
-            self._about, self._trash = (0, self._about[1]), (0, None)
+            self._about, self._trash, self._lists_on = (0, self._about[1]), (0, None), {}
             n = sum(f["state"] == "done" for f in j["films"])
             log(f"Online Storage: gotovo, uspjelo {n} od {len(j['films'])}")
             refresh_disks()
@@ -8664,20 +8815,26 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
                     self._save_job()
                     continue
                 f.update(state="running", error=None, t0=f.get("t0") or time.time())
-            try:
+            with self._guard(f):
                 self._film(j["op"], f)
-                f.update(state="done", step=None, t1=time.time(), copy_left=False)
-                log(f"Online Storage: gotovo - {f['folder']}")
-            except OnlineCancelled:
-                f.update(state="cancelled")
-                log(f"Online Storage: prekinuto - {f['folder']}")
-            except Exception as e:
-                if not isinstance(e, OnlineError):
-                    traceback.print_exc()
-                f.update(state="skipped" if getattr(e, "kind", "") == "skip" else "failed", error=str(e) or type(e).__name__)
-                log(f"Online Storage: {f['folder']} - {f['error']}")
-            with self.lock:
-                self._save_job()
+
+    @contextlib.contextmanager
+    def _guard(self, f):
+        """Greška jednog filma zapisuje se uz taj film i ne zaustavlja ostale."""
+        try:
+            yield
+        except OnlineCancelled:
+            f.update(state="cancelled")
+            log(f"Online Storage: prekinuto - {f['folder']}")
+        except Exception as e:
+            if not isinstance(e, OnlineError):
+                traceback.print_exc()
+            f.update(state="skipped" if getattr(e, "kind", "") == "skip" else "failed", error=str(e) or type(e).__name__)
+            log(f"Online Storage: {f['folder']} - {f['error']}")
+        if f["state"] != "running":
+            f.pop("wait", None)
+        with self.lock:
+            self._save_job()
 
     def _step(self, f, s):
         with self.lock:
@@ -8712,21 +8869,41 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
             with self.lock:
                 f["copied"] = f["copy_left"] = True
                 self._save_job()
+        f["wait"] = "kopirano, čeka ostale"
         self._step(f, "jellyfin")
-        while not f.get("removing") and (self._watching(folder) or self._is_quiet()):
+
+    def _finish_all(self, op):
+        """Kad je sve prekopirano, Jellyfin se obavijesti i čeka jednom za sve. Ono što netko upravo gleda dolazi na red poslije."""
+        left = [f for f in self.job["films"] if f["state"] == "running" and f.get("copied")]
+        bad = None
+        while left:
+            now = [f for f in left if f.get("removing")]      # original se već miče, to se uvijek dovršava
+            try:
+                busy = [p for p, _ in self._playing()]
+                if not self._is_quiet():
+                    now = [f for f in left if f in now or not any(f"/{f['folder']}/" in p for p in busy)]
+                bad, why = None, "čekam da završi gledanje ili usklađivanje"
+            except OnlineError as e:
+                bad, why = bad or time.time(), str(e)
+                if time.time() - bad > self.JF_MAX:
+                    for f in left:
+                        with self._guard(f):
+                            raise
+                    return
+            left = [f for f in left if f not in now]
+            for f in left if self.job["cancel"] else []:
+                with self._guard(f):
+                    self._cleanup(f, self._b(f["folder"]))
+                    self._notify(self._dst(op, f["folder"]), "Deleted")
+                    raise OnlineCancelled()
             if self.job["cancel"]:
-                self._cleanup(f, b)
-                self._notify(self._dst(op, folder), "Deleted")
-                raise OnlineCancelled()
-            f["wait"] = "čekam da završi gledanje ili usklađivanje"
-            time.sleep(self.WAIT)
-        f.pop("wait", None)
-        with self.finish_lock:
-            self._finish(op, f, b)
-        try:
-            self._call("forget", b)
-        except OnlineError as e:
-            f["notes"].append(f"NAS nije zatvorio posao: {e}")
+                left = []
+            for f in left:
+                f["wait"] = why
+            if now:
+                self._finish(op, now)
+            elif left:
+                time.sleep(self.WAIT)
 
     def _cleanup(self, f, b):
         if not f.get("begun"):
@@ -8789,8 +8966,9 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
     def _jobs(self):
         return self._mine(self._call("status", timeout=30))
 
-    def _watching(self, folder):
-        """Tko upravo gleda film ili epizodu, na bilo kojem Jellyfin serveru."""
+    def _playing(self):
+        """Sve što se upravo gleda, na svim Jellyfin serverima: [(putanja, korisnik)]."""
+        out = []
         for sv in SERVERS.all():
             with use_server(sv):
                 if not JF.enabled():
@@ -8802,29 +8980,36 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
                         raise OnlineError(f"Jellyfin ne odgovara: {e}")
                     dbg(f"Online Storage: {sv.name} ne odgovara - {e}")
                     continue
-                for s in ss:
-                    if f"/{folder}/" in ((s.get("NowPlayingItem") or {}).get("Path") or ""):
-                        return s.get("UserName") or "netko"
-        return None
+                out += [((s.get("NowPlayingItem") or {}).get("Path") or "", s.get("UserName") or "netko") for s in ss]
+        return out
 
-    def _notify(self, path, kind):
-        """Javi svim Jellyfin serverima da se mapa promijenila."""
+    def _watching(self, folder):
+        """Tko upravo gleda film ili epizodu, na bilo kojem Jellyfin serveru."""
+        return next((u for p, u in self._playing() if f"/{folder}/" in p), None)
+
+    def _notify(self, paths, kind):
+        """Javi svim Jellyfin serverima da su se mape promijenile."""
+        paths = [paths] if isinstance(paths, str) else paths
         for sv in SERVERS.all():
             with use_server(sv):
                 if not JF.enabled():
                     continue
                 try:
                     JF.req("POST", "/Library/Media/Updated", None,
-                           {"Updates": [{"Path": self._jf_path(path, CFG["path_map"]), "UpdateType": kind}]}, timeout=30)
+                           {"Updates": [{"Path": self._jf_path(p, CFG["path_map"]), "UpdateType": kind} for p in paths]}, timeout=30)
                 except Exception as e:
                     dbg(f"Online Storage: obavijest za {sv.name} nije prošla - {e}")
 
-    def _find(self, root_jf, term=None):
+    def _all(self, n):
+        """Kad se traži više naslova, popis se dohvati jednom umjesto posebnog upita za svaki."""
+        return self._jf_list(self._w("Movie", "Series")) if n > 3 else None
+
+    def _find(self, root_jf, term=None, have=None):
         """Stavke Jellyfina unutar mape: putanja od mape -> stavka. Kod serije je "" sama serija, pa sezone i epizode."""
         if self.kind != "series":
-            return {i["Path"][len(root_jf) + 1:]: i for i in self._jf_list("Movie", term)
+            return {i["Path"][len(root_jf) + 1:]: i for i in (self._jf_list("Movie", term) if have is None else have)
                     if (i.get("Path") or "").startswith(root_jf + "/")}
-        show = next((i for i in self._jf_list("Series", term) if (i.get("Path") or "").rstrip("/") == root_jf), None)
+        show = next((i for i in (self._jf_list("Series", term) if have is None else have) if (i.get("Path") or "").rstrip("/") == root_jf), None)
         if not show:
             return {}
         out = {"": show}
@@ -8836,102 +9021,158 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
                 out[f"#{i.get('IndexNumber')}"] = i      # sezona bez svoje mape
         return out
 
-    def _wait_jf(self, path, kind, ready, what, seen=None):
-        """Čekaj da Jellyfin vidi promjenu: najprije ciljana obavijest, zatim puno osvježavanje.
-        Dok broj nađenih stavki (seen) raste, čekanje se računa ispočetka."""
+    def _wait_jf(self, paths, kind, check):
+        """Čekaj da Jellyfin vidi promjenu na svim putanjama: najprije ciljana obavijest, zatim puno osvježavanje.
+        check(preostale, popis) vraća (gotove, broj nađenih stavki). Gotove se predaju odmah, a dok ima pomaka,
+        čekanje se računa ispočetka. Što se ne dočeka, ne bude predano."""
+        left, full, had = list(paths), False, -1
         t0 = nt = time.time()
-        full, had = False, 0
-        self._notify(path, kind)
-        while True:
+        self._notify(left, kind)
+        while left:
             try:
-                r = ready()
+                ok, n = check(left, self._all(len(left)))
             except (OSError, ValueError) as e:      # Jellyfin je možda zauzet osvježavanjem
                 dbg(f"Online Storage: {e}")
-                r = None
-            if r:
-                return r
-            if seen and seen() > had:
-                had, t0, nt = seen(), time.time(), time.time()
+                ok, n = [], had
+            if ok:
+                left = [p for p in left if p not in ok]
+                yield from ok
+            if ok or n > had:
+                had, t0, nt = (-1 if ok else n), time.time(), time.time()
+            if not left:
+                return
             el = time.time() - t0
             if el > self.JF_MAX:
-                raise OnlineError(what)
+                return
             if not full and el > self.JF_FIRST:
                 full = True
                 JF.library_refresh()
             elif not full and time.time() - nt > 90:
                 nt = time.time()
-                self._notify(path, kind)
+                self._notify(left, kind)
             time.sleep(self.WAIT)
 
-    def _finish(self, op, f, b):
-        folder, app = f["folder"], self._w("Radarr", "Sonarr")
-        src, dst = self._src(op, folder), self._dst(op, folder)
-        jsrc, jdst = self._jf_path(src, CFG["path_map"]), self._jf_path(dst, CFG["path_map"])
-        if f.get("removing") and not f.get("moved"):    # prekinuto baš dok se original micao
-            if op == "down" or os.path.isdir(src):
-                self._remove_source(op, f, src, b)
-            f["moved"] = True
-        term = f["name"]
-        if not f.get("moved"):
-            self._step(f, "jellyfin")
-            old = self._find(jsrc, term)
-            if not old:
-                term = None
-                old = self._find(jsrc)
-            if not old:
-                raise OnlineError("Jellyfin više ne vidi original")
-            self._call("seen", b)
-
-            need, found = [k for k in old if not k.startswith("#")], [0]
-
-            def ready():
-                new = self._find(jdst, term)
-                if not new or (len(new) < len(old) and self.kind == "movie"):
-                    self._call("seen", b)
-                found[0] = sum(k in new for k in need)
-                if self.kind == "series":
-                    f["wait"] = f"Jellyfin je našao {found[0]} od {len(need)} stavki"
-                return new if found[0] == len(need) else None
-            new = self._wait_jf(dst, "Created", ready, self._w("Jellyfin nije našao kopiju filma", "Jellyfin nije našao cijelu kopiju serije"),
-                                lambda: found[0])
+    def _finish(self, op, films):
+        """Sve je prekopirano i uspoređeno: Jellyfin, oznake, Radarr/Sonarr i micanje originala."""
+        pm = CFG["path_map"]
+        w = {}      # odredište -> film i ono što o njemu treba znati
+        for f in films:
             f.pop("wait", None)
-            pairs = [(old[k], new[k]) for k in sorted(old) if k in new]      # serija je prva, jer je njezin ključ prazan
-            f["old_ids"] = [o["Id"] for o in old.values()]
-            self._step(f, "marks")
-            marks = self._marks(pairs, f)
-            self._lists(pairs, f)
-            f["marks"] = marks
-            self._step(f, "radarr")
-            undo = self._arr_move(op, f, pairs)
-            try:
-                self._step(f, "trash")
-                while self._watching(folder):
-                    time.sleep(self.WAIT)
-                self._same_files(src, dst)
-                f["removing"] = True
-                self._remove_source(op, f, src, b)
-            except Exception:
-                if not f.get("moved"):
-                    f["removing"] = False
-                if undo and not f.get("moved"):
-                    try:
-                        undo()
-                        f["notes"].append(f"{app} je vraćen na staru putanju")
-                    except Exception as e:
-                        f["notes"].append(f"{app} NIJE vraćen na staru putanju: {e}")
-                raise
-        self._relocate(op, folder)
-        # original je maknut: pričekaj da ga Jellyfin zaboravi, pa još jednom provjeri oznake
-        ids = set(f.get("old_ids") or [m["old"] for m in f.get("marks") or []])
+            src, dst = self._src(op, f["folder"]), self._dst(op, f["folder"])
+            w[dst] = {"f": f, "b": self._b(f["folder"]), "src": src, "term": f["name"], "jsrc": self._jf_path(src, pm), "jdst": self._jf_path(dst, pm)}
+        run = lambda x: x["f"]["state"] == "running"
+        have, new = None, []
+        for dst, x in w.items():
+            f = x["f"]
+            with self._guard(f):
+                if f.get("removing") and not f.get("moved"):    # prekinuto baš dok se original micao
+                    if op == "down" or os.path.isdir(x["src"]):
+                        self._remove_source(op, f, x["src"], x["b"])
+                    f["moved"] = True
+                if f.get("moved"):
+                    continue
+                self._step(f, "jellyfin")
+                if have is None:
+                    have = self._all(len(w))
+                x["old"] = self._find(x["jsrc"], x["term"], have)
+                if not x["old"] and have is None:
+                    x["term"] = None
+                    x["old"] = self._find(x["jsrc"])
+                if not x["old"]:
+                    raise OnlineError("Jellyfin više ne vidi original")
+                new.append(dst)
+
+        def found(left, lst):
+            ok, n, blind = [], 0, None
+            for dst in left:
+                x = w[dst]
+                got = self._find(x["jdst"], x["term"], lst)
+                need = [k for k in x["old"] if not k.startswith("#")]
+                hit = sum(k in got for k in need)
+                n += hit
+                if self.kind == "series":
+                    x["f"]["wait"] = f"Jellyfin je našao {hit} od {len(need)} stavki"
+                if hit == len(need):
+                    x["new"] = got
+                    ok.append(dst)
+                elif not got or self.kind == "movie":
+                    blind = x["b"]
+            if blind:
+                self._call("seen", blind)      # osvježi mapu online pohrane, vrijedi za sve u njoj
+            return ok, n
+        if new:
+            with self._guard(w[new[0]]["f"]):
+                self._call("seen", w[new[0]]["b"])
+            new = [d for d in new if run(w[d])]
+            for dst in self._wait_jf(new, "Created", found):
+                x = w[dst]
+                x["f"].pop("wait", None)
+                with self._guard(x["f"]):
+                    self._move_over(op, x["f"], x["b"], x["src"], dst, x["old"], x["new"])
+            for dst in new:
+                if run(w[dst]) and "new" not in w[dst]:
+                    with self._guard(w[dst]["f"]):
+                        raise OnlineError(self._w("Jellyfin nije našao kopiju filma", "Jellyfin nije našao cijelu kopiju serije"))
+
+        # originali su maknuti: pričekaj da ih Jellyfin zaboravi, pa još jednom provjeri oznake
+        gone = {x["src"]: x for x in w.values() if run(x)}
+        ids = {}
+        for src, x in gone.items():
+            self._relocate(op, x["f"]["folder"])
+            ids[src] = set(x["f"].get("old_ids") or [m["old"] for m in x["f"].get("marks") or []])
+            x["f"]["wait"] = "čekam da Jellyfin zaboravi staro mjesto"
+
+        def forgotten(left, lst):
+            return [p for p in left if not any(i["Id"] in ids[p] for i in self._find(gone[p]["jsrc"], gone[p]["term"], lst).values())], 0
+
+        def close(x):
+            f = x["f"]
+            f.pop("wait", None)
+            with self._guard(f):
+                self._recheck(f)
+                self._recheck_lists(f)
+                for k in ("marks", "sets", "old_ids"):
+                    f.pop(k, None)
+                try:
+                    self._call("forget", x["b"])
+                except OnlineError as e:
+                    f["notes"].append(f"NAS nije zatvorio posao: {e}")
+                f.update(state="done", step=None, t1=time.time(), copy_left=False)
+                log(f"Online Storage: gotovo - {f['folder']}")
+        for src in self._wait_jf(list(gone), "Deleted", forgotten) if gone else ():
+            close(gone.pop(src))
+        for x in gone.values():
+            x["f"]["notes"].append("Jellyfin još prikazuje i staro mjesto")
+            close(x)
+
+    def _move_over(self, op, f, b, src, dst, old, new):
+        """Jellyfin vidi kopiju: prenesi oznake i putanju, pa makni original."""
+        folder, app = f["folder"], self._w("Radarr", "Sonarr")
+        pairs = [(old[k], new[k]) for k in sorted(old) if k in new]      # serija je prva, jer je njezin ključ prazan
+        f["old_ids"] = [o["Id"] for o in old.values()]
+        self._step(f, "marks")
+        marks = self._marks(pairs, f)
+        self._lists(pairs, f)
+        f["marks"] = marks
+        self._step(f, "radarr")
+        undo = self._arr_move(op, f, pairs)
         try:
-            self._wait_jf(src, "Deleted", lambda: not any(i["Id"] in ids for i in self._find(jsrc, term).values()),
-                          "Jellyfin još prikazuje i staro mjesto")
-        except OnlineError as e:
-            f["notes"].append(str(e))
-        self._recheck(f)
-        self._recheck_lists(f)
-        for k in ("marks", "sets", "old_ids"):
-            f.pop(k, None)
+            self._step(f, "trash")
+            while self._watching(folder):
+                time.sleep(self.WAIT)
+            self._same_files(src, dst)
+            f["removing"] = True
+            self._remove_source(op, f, src, b)
+        except Exception:
+            if not f.get("moved"):
+                f["removing"] = False
+            if undo and not f.get("moved"):
+                try:
+                    undo()
+                    f["notes"].append(f"{app} je vraćen na staru putanju")
+                except Exception as e:
+                    f["notes"].append(f"{app} NIJE vraćen na staru putanju: {e}")
+            raise
 
     # ------------------------------------------------------- oznake gledanja ---
     @staticmethod
@@ -9195,6 +9436,10 @@ echo "Gotovo. U JellyCleanu klikni 'Provjeri vezu'."
             os.rename(rp, dest)
             f["moved"] = True
             forget_path(rp, size, n)
+            with SCAN.lock:
+                for info in SCAN.roots.values():
+                    if os.path.realpath(info["path"]) == os.path.realpath(root):
+                        info["trash_size"] += size
             log("U kantu (prebačeno online): " + rp)
         else:
             self._call("trash", b, timeout=300)
@@ -9813,6 +10058,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, data, JFB_MIME[ext], [("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")])
             if u.path == "/api/online":
                 return self._send(200, ONLINE.status())
+            if u.path == "/api/online/dir":
+                d = ONLINE.browse(q.get("path"), q.get("fresh") == "1")
+                return self._send(200, d) if d else self._send(404, {"error": "Te mape nema na online pohrani"})
+            if u.path == "/api/online/trash":
+                return self._send(200, ONLINE.trash_view())
             if u.path == "/api/online/job":
                 return self._send(200, {"job": ONLINE.job_status()})
             if u.path == "/api/pve":
@@ -10146,6 +10396,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"job": ONLINE.dismiss(body.get("id"))})
             if u.path == "/api/online/drop":
                 return self._send(200, {"job": ONLINE.drop(body.get("folder"))})
+            if u.path == "/api/online/delete":
+                paths = body.get("paths")
+                if not isinstance(paths, list) or not paths:
+                    return self._send(400, {"error": "Nema putanja"})
+                return self._send(200, ONLINE.discard(paths, bool(body.get("dry_run"))))
+            if u.path == "/api/online/trash/restore":
+                return self._send(200, ONLINE.restore(str(body.get("path") or ""), body.get("kind")))
             if u.path == "/api/online/trash/empty":
                 return self._send(200, ONLINE.trash_empty())
             if u.path == "/api/pve/setup":

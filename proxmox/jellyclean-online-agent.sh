@@ -7,7 +7,7 @@
 #   • kopija se briše samo ako ju je napravio ovaj agent i ako izvor još postoji
 #   • izvor na NAS-u agent nikad ne dira; to radi JellyClean (Kanta)
 #   • ono što je na online pohrani ne briše se, nego premješta u kantu na toj pohrani
-AGENT_VERSION=3
+AGENT_VERSION=4
 set -u
 export LC_ALL=C
 CONFDIR=${1:-/etc/jellyclean-online}
@@ -38,18 +38,22 @@ TV_TRASH=${TV_REMOTE:+${TV_REMOTE}-jellyclean-kanta}
 RC=(rclone --contimeout 20s --timeout 5m --retries 3 --low-level-retries 10)
 
 FILM= ID= J= KIND= W=film
-film() {   # $1 = naziv mape (base64), $2 = tv za serije
-  FILM=$(printf '%s' "${1:-}" | tr '_-' '/+' | base64 -d 2>/dev/null; printf x); FILM=${FILM%x}
-  [ -n "$FILM" ] || fail "nedostaje naziv filma"
-  case $FILM in */*|.*|-*|*[[:cntrl:]]*) fail "neispravan naziv mape" ;; esac
-  [ "${#FILM}" -le 250 ] || fail "predug naziv mape"
-  KIND=${2:-}
+dec() { printf '%s' "${1:-}" | tr '_-' '/+' | base64 -d 2>/dev/null; printf x; }
+kind() {   # prazno = filmovi, tv = serije
+  KIND=${1:-}
   case $KIND in
     "") ;;
     tv) [ -n "$TV_REMOTE" ] && [ -n "$TV_LOCAL" ] && [ -n "$TV_VIEW" ] || fail "mape za serije nisu postavljene na NAS-u"
         REMOTE=$TV_REMOTE; LOCAL=$TV_LOCAL; VIEW=$TV_VIEW; TRASH=$TV_TRASH; W=serija ;;
     *) fail "nepoznata vrsta" ;;
   esac
+}
+film() {   # $1 = naziv mape (base64), $2 = tv za serije
+  FILM=$(dec "${1:-}"); FILM=${FILM%x}
+  [ -n "$FILM" ] || fail "nedostaje naziv filma"
+  case $FILM in */*|.*|-*|*[[:cntrl:]]*) fail "neispravan naziv mape" ;; esac
+  [ "${#FILM}" -le 250 ] || fail "predug naziv mape"
+  kind "${2:-}"
   ID=$(printf '%s' "${KIND:+$KIND/}$FILM" | sha1sum | cut -c1-16)
   [ "${#ID}" = 16 ] || fail "neispravan naziv mape"
   J=$RUN/$ID
@@ -69,6 +73,22 @@ remote_state() {  # ima | nema | greska
   elif [ $rc = 3 ]; then echo nema
   else echo greska; fi
 }
+REL=
+relpath() {   # $1 = putanja unutar pohrane (base64): bez .., praznih dijelova i dijelova koji počinju točkom ili crticom
+  REL=$(dec "${1:-}"); REL=${REL%x}
+  case /$REL/ in *//*|*/.*|*/-*|*[[:cntrl:]]*) fail "neispravna putanja" ;; esac
+  [ "${#REL}" -le 3000 ] || fail "preduga putanja"
+}
+rtype() {   # mapa | datoteka | nema | greska
+  local out rc
+  out=$("${RC[@]}" lsjson --stat "$1" 2>/dev/null); rc=$?
+  case $rc in
+    0) case $(printf '%s' "$out" | jq -r '.IsDir' 2>/dev/null) in true) echo mapa ;; false) echo datoteka ;; *) echo greska ;; esac ;;
+    3|4) echo nema ;;
+    *) echo greska ;;
+  esac
+}
+is_crypt() { rclone listremotes --long 2>/dev/null | awk -v r="${REMOTE%%:*}:" '$1==r && $2=="crypt"{f=1} END{exit !f}'; }
 clear_marks() { rm -f "${PEND:?}/${ID:?}" "${PEND:?}/${ID:?}.checked"; }
 clear_job() { rm -rf "${RUN:?}/${ID:?}"; }
 refresh_view() { pkill -HUP -f "rclone mount .* $VIEW( |\$)"; }
@@ -107,6 +127,14 @@ worker() {
     || finish failed "Kopiranje nije uspjelo: $(last_error "$J/copy.log")"
   if [ "$OP" = down ] && [ -n "${OWNER:-}" ]; then chown -R "$OWNER" "$dst"; fi
   stage check
+  if is_crypt; then      # kriptirana pohrana: zbroj se izračuna iz lokalne kopije, bez ponovnog skidanja
+    run_rclone "$J/check.log" cryptcheck --checkers 2 "$LOCAL/$FILM" "$REMOTE/$FILM" \
+      || finish failed "Usporedba je našla razliku: $(last_error "$J/check.log")"
+    ! grep -q 'hashes could not be checked' "$J/check.log" || run_rclone "$J/check2.log" check --download --checkers 2 "$src" "$dst" \
+      || finish failed "Usporedba je našla razliku: $(last_error "$J/check2.log")"
+    printf ok > "$PEND/$ID.checked"
+    finish done ""
+  fi
   # usporedba kontrolnih zbrojeva; ako ih pohrana ne zna izračunati, usporedi preuzimanjem
   run_rclone "$J/check.log" check --checkers 2 "$src" "$dst" \
     || finish failed "Usporedba je našla razliku: $(last_error "$J/check.log")"
@@ -229,6 +257,37 @@ case $CMD in
     fi
     [ "$(remote_state)" = nema ] || fail "online kopija nije premještena u kantu"
     refresh_view
+    echo '{"ok":true}' ;;
+  list)     # sve datoteke na online pohrani, za Preglednik
+    kind "${1:-}"
+    out=$("${RC[@]}" lsjson -R --files-only --no-mimetype "$REMOTE" 2>/dev/null) || { [ $? = 3 ] && out="[]"; } || fail "online pohrana ne odgovara"      # 3 = mape još nema
+    printf '%s' "$out" | jq -c '{ok:true,items:[.[]|[.Path,.Size,.ModTime]]}' ;;
+  discard)  # obrisano iz Preglednika: premjesti u kantu na online pohrani. Nastavak -obrisano znači da kopije na NAS-u nema.
+    kind "${2:-}"; relpath "${1:-}"
+    film "$(printf '%s' "${REL%%/*}" | base64 -w0 | tr '/+' '_-')" "$KIND"
+    [ ! -e "$PEND/$ID" ] || fail "prebacivanje za ${REL%%/*} nije završeno"
+    case $(rtype "$REMOTE/$REL") in mapa|datoteka) ;; nema) fail "na online pohrani toga više nema" ;; *) fail "online pohrana ne odgovara" ;; esac
+    "${RC[@]}" touch "$REMOTE/.online-storage" 2>/dev/null
+    b=$(date +%Y%m%d-%H%M%S)-obrisano
+    [ "$(rtype "$TRASH/$b/$REL")" = nema ] || fail "kanta je zauzeta, pokušaj ponovo"
+    "${RC[@]}" moveto "$REMOTE/$REL" "$TRASH/$b/$REL" 2>/dev/null
+    [ "$(rtype "$REMOTE/$REL")" = nema ] || fail "nije premješteno u kantu"
+    refresh_view
+    echo '{"ok":true}' ;;
+  restore)  # vrati obrisano iz kante; ništa postojeće se ne prepisuje
+    kind "${2:-}"; relpath "${1:-}"
+    case $REL in *-obrisano/*) ;; *) fail "vratiti se može samo ono što je obrisano" ;; esac
+    n=${REL#*/}; case $n in */*) fail "neispravna putanja" ;; esac
+    case $(rtype "$TRASH/$REL") in
+      mapa) "${RC[@]}" move --ignore-existing --delete-empty-src-dirs --create-empty-src-dirs "$TRASH/$REL" "$REMOTE/$n" 2>/dev/null ;;
+      datoteka) [ "$(rtype "$REMOTE/$n")" = nema ] || fail "na starom mjestu već nešto postoji"
+        "${RC[@]}" moveto "$TRASH/$REL" "$REMOTE/$n" 2>/dev/null ;;
+      nema) fail "u kanti toga više nema" ;;
+      *) fail "online pohrana ne odgovara" ;;
+    esac
+    refresh_view
+    [ -z "$("${RC[@]}" lsf -R --files-only "$TRASH/$REL" 2>/dev/null)" ] || fail "dio datoteka na starom mjestu već postoji, one su ostale u kanti"
+    "${RC[@]}" rmdirs "$TRASH/${REL%%/*}" 2>/dev/null
     echo '{"ok":true}' ;;
   trashlist)
     for k in "" tv; do

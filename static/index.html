@@ -456,7 +456,9 @@ html{scrollbar-gutter:stable}
 <!-- PREGLEDNIK -->
 <section class="tab" id="tab-browse">
   <div class="tab-head"><h2>Preglednik</h2><p>Mape i datoteke sortirane po veličini, od najveće</p></div>
-  <div class="toolbar"><select id="br-root"></select></div>
+  <div class="toolbar"><select id="br-root"></select>
+    <span class="seg" id="br-side" role="group" aria-label="Lokacija" style="display:none"><button class="btn" data-v="nas">NAS</button><button class="btn" data-v="online"></button></span>
+    <button class="btn" id="br-fresh" style="display:none">Osvježi</button><span class="sub" id="br-info"></span></div>
   <div class="crumbs" id="br-crumbs"></div>
   <div class="card" style="padding:0">
     <table id="br-table"><thead><tr><th style="width:28px"><input type="checkbox" id="br-all"></th><th>Naziv</th><th class="num">Veličina</th><th class="num">Datoteka</th><th class="num">Izmijenjeno</th></tr></thead><tbody></tbody></table>
@@ -812,8 +814,10 @@ html{scrollbar-gutter:stable}
 <section class="tab" id="tab-trash">
   <div class="tab-head"><h2>Kanta</h2><p>Obrisane stavke - vraćanje ili trajno brisanje</p></div>
   <div class="note warn" id="t-note"></div>
-  <div class="toolbar"><button class="btn danger" id="t-empty-all">Isprazni cijelu kantu</button><span class="sub" id="t-sum"></span></div>
-  <div id="t-list"></div>
+  <div class="section" style="margin-top:0"><h2>Na NAS-u</h2>
+  <div class="toolbar"><button class="btn danger" id="t-empty-all">Isprazni kantu na NAS-u</button><span class="sub" id="t-sum"></span></div>
+  <div id="t-list"></div></div>
+  <div id="t-online"></div>
 </section>
 
 <section class="tab" id="tab-online">
@@ -963,7 +967,7 @@ async function api(path, body){
   return j;
 }
 const PALETTE=['#00a4dc','#aa5cc3','#3fb950','#d29922','#f85149','#8b93a3'];
-let OV = null, current='overview', browsePath=null, JFD=null;
+let OV_TR=false, OV = null, current='overview', browsePath=null, JFD=null;
 
 // ---------------- odabir ----------------
 const SEL = new Map(); // path -> size
@@ -972,8 +976,8 @@ function updateSel(){
   const n=SEL.size; $('#selbar').classList.toggle('show', n>0);
   $('#sel-count').textContent = n + (n===1?' stavka':' stavki');
   $('#sel-size').textContent = '· ' + fmt([...SEL.values()].reduce((a,b)=>a+(b||0),0));
-  const jfRm = SEL_MODE==='jf';
-  $('#perm-wrap').style.display = OV && OV.config.trash && !jfRm ? '' : 'none';
+  const jfRm = SEL_MODE==='jf', onl = SEL_MODE==='online';
+  $('#perm-wrap').style.display = OV && OV.config.trash && !jfRm && !onl ? '' : 'none';
   $('#sel-del').textContent = jfRm ? 'Ukloni iz Jellyfina…' : 'Obriši odabrano';
 }
 function clearSel(){ SEL.clear(); $$('input.sel').forEach(c=>c.checked=false); $$('thead input[type=checkbox],#jf-all').forEach(c=>c.checked=false); updateSel(); }
@@ -981,9 +985,9 @@ document.addEventListener('change', e=>{
   const c=e.target; if(!c.classList.contains('sel')) return;
   const key=c.dataset.key, size=Number(c.dataset.size||0);
   const mode = c.dataset.mode || 'paths';
-  const curMode = SEL_MODE==='jf' ? 'jf:'+SEL_SCOPE : 'paths';
+  const curMode = SEL_MODE==='jf' ? 'jf:'+SEL_SCOPE : SEL_MODE;
   if(SEL.size && mode!==curMode){ SEL.clear(); $$('input.sel').forEach(x=>{ if(x!==c) x.checked=false }); }
-  if(mode.startsWith('jf:')){ SEL_MODE='jf'; SEL_SCOPE=mode.slice(3); } else { SEL_MODE='paths'; SEL_SCOPE=null; }
+  if(mode.startsWith('jf:')){ SEL_MODE='jf'; SEL_SCOPE=mode.slice(3); } else { SEL_MODE=mode; SEL_SCOPE=null; }
   c.checked ? SEL.set(key,size) : SEL.delete(key);
   updateSel();
 });
@@ -992,8 +996,26 @@ $('#sel-clear').onclick = clearSel;
 $('#sel-del').onclick = () => {
   const perm = $('#sel-perm').checked;
   if(SEL_MODE==='jf') removeDialog({ids:[...SEL.keys()], scope:SEL_SCOPE});
+  else if(SEL_MODE==='online') confirmOnline([...SEL.keys()]);
   else confirmDelete({paths:[...SEL.keys()]}, perm, false);
 };
+
+// brisanje na online pohrani: uvijek u kantu na toj pohrani
+async function confirmOnline(paths){
+  let plan; try{ plan=await api('/api/online/delete',{paths,dry_run:true}); }catch(e){ return toast(e.message,true); }
+  const ok=plan.results.filter(r=>r.ok), bad=plan.results.filter(r=>!r.ok), only=ok.filter(r=>!r.on_nas).length, nm=esc(plan.name);
+  $('#dlg-title').textContent='Potvrda brisanja · '+plan.name;
+  $('#dlg-body').innerHTML=`<p>U kantu na pohrani ${nm} ide: <b>${ok.length}</b> ${ok.length===1?'stavka':'stavki'}, <b>${fmt(ok.reduce((a,r)=>a+r.size,0))}</b>.</p>`+
+    (only?`<div class="note warn"><b>Na NAS-u nema kopije${ok.length>1?` za ${only} od ${ok.length}`:''}.</b> Iz kante se može vratiti dok je ne isprazniš.</div>`:'')+
+    `<div class="note">Kanta na online pohrani ne prazni se sama. Mjesto se oslobađa tek kad je isprazniš.</div><div class="note warn">Ako su filmovi/serije praćeni (monitored) u Radarru/Sonarru, oni bi ih mogli ponovno preuzeti. Prvo ih tamo isključi iz praćenja.</div>`+
+    '<div class="dlg-list"><table>'+ok.map(r=>`<tr><td class="path">${esc(r.path.split('/').slice(-2).join('/'))}</td><td class="num">${fmt(r.size)}</td></tr>`).join('')+bad.map(r=>`<tr><td class="path">${esc(r.path)}</td><td style="color:var(--bad)">${esc(r.error)}</td></tr>`).join('')+'</table></div>';
+  const b=$('#dlg-ok'), dlg=$('#dlg'); b.className='btn danger'; b.textContent='Premjesti u kantu'; b.disabled=!ok.length; dlg.showModal();
+  $('#dlg-cancel').onclick=()=>dlg.close();
+  b.onclick=async()=>{ b.disabled=true; b.textContent='Premještam…';
+    try{ const r=await api('/api/online/delete',{paths}), good=r.results.filter(x=>x.ok), err=r.results.filter(x=>!x.ok);
+      toast(err.length?`${good.length} u kanti, ${err.length} nije uspjelo: ${err[0].error}`:`U kanti na pohrani ${r.name}: ${fmt(good.reduce((a,x)=>a+x.size,0))}`, err.length>0); dlg.close(); clearSel(); loadDir(browsePath);
+    }catch(e){ toast(e.message,true); b.disabled=false; b.textContent='Premjesti u kantu'; } };
+}
 
 async function confirmDelete(payload, permanent, isJf){
   const url = isJf ? '/api/jellyfin/delete' : '/api/delete';
@@ -1098,7 +1120,10 @@ function renderOverview(){
   const emax = Math.max(1,...OV.ext.map(e=>e[2]));
   $('#ov-ext').innerHTML = '<table>'+OV.ext.slice(0,12).map(e=>`<tr class="ext-row" data-ext="${esc(e[0])}" title="Prikaži sve ${esc(e[0])} datoteke"><td>${esc(e[0])}</td><td class="num muted">${e[1].toLocaleString('hr-HR')}</td><td><div class="sizebar"><div class="bar"><i style="width:${e[2]/emax*100}%"></i></div></div></td><td class="num">${fmt(e[2])}</td></tr>`).join('')+'</table>';
   const q = [];
-  q.push(card('Smeće', fmt(OV.junk.size), `${OV.junk.count} datoteka (sample, .part, .exe…)`, 'junk'));
+  const on=OV.online, tn=OV.roots.reduce((a,r)=>a+(r.trash_size||0),0), to=on&&on.trash;
+  q.push(card('Kanta', fmt(tn+(to?to.size:0)), on?`NAS ${fmt(tn)} · ${esc(on.name||'online')} ${to?fmt(to.size):on.error?'ne odgovara':'čitam…'}`:'obrisano, čeka pražnjenje', 'trash'));
+  if(on&&!to&&!on.error&&!OV_TR){ OV_TR=true; setTimeout(()=>{ OV_TR=false; if(current==='overview') loadOverview(); },4000); }
+  q.push(card('Ostaci preuzimanja', fmt(OV.junk.size), `${OV.junk.count} datoteka (sample, .part, .exe…)`, 'junk'));
   q.push(card('Duplikati', fmt(OV.duplicates.size), `${OV.duplicates.count} grupa – moguća ušteda`, 'junk'));
   q.push(card('Prazne mape', OV.empty_dirs, 'mapa bez datoteka', 'junk'));
   if(OV.jellyfin.enabled){
@@ -1114,7 +1139,7 @@ function renderOverview(){
 }
 function card(t, big, sub, tab){ return `<div class="card" style="cursor:pointer" data-tabgo="${tab}"><h3>${t}</h3><div class="big">${big}</div><div class="sub">${sub}</div></div>`; }
 document.addEventListener('click', e=>{
-  const g=e.target.closest('[data-go]'); if(g){ browsePath=g.dataset.go; goTab('browse'); return; }
+  const g=e.target.closest('[data-go]'); if(g){ BR_SIDE='nas'; browsePath=g.dataset.go; goTab('browse'); return; }
   const t=e.target.closest('[data-tabgo]'); if(t){ goTab(t.dataset.tabgo); }
 });
 function goTab(name){ $(`#nav button[data-tab="${name}"]`).click(); }
@@ -1123,9 +1148,22 @@ async function pollScan(){ await loadOverview(); if(OV && (OV.scan.running || OV
 
 // ---------------- preglednik ----------------
 $('#br-root').onchange = e=>{ browsePath=e.target.value; loadDir(browsePath); };
-async function loadDir(path){
+// NAS ili online pohrana: ista mapa i ista putanja, samo druga lokacija
+let BR_SIDE='nas', BR_N=0;
+$$('#br-side button').forEach(b=>b.onclick=()=>{ if(b.dataset.v===BR_SIDE) return; BR_SIDE=b.dataset.v; clearSel(); loadDir(browsePath,false,true); });
+$('#br-fresh').onclick=()=>loadDir(browsePath,true);
+async function loadDir(path, fresh, moved){
   if(!path) return;
-  let d; try{ d = await api('/api/dir?path='+encodeURIComponent(path)); }catch(e){ $('#br-table tbody').innerHTML=`<tr><td colspan="5" class="empty">${esc(e.message)}</td></tr>`; return; }
+  const o=OV.online, root=((o&&o.roots)||[]).find(r=>path===r||path.startsWith(r+'/')), nth=++BR_N;
+  if(!root) BR_SIDE='nas';
+  const onl=BR_SIDE==='online';
+  $('#br-side').style.display=root?'':'none'; $('#br-fresh').style.display=onl?'':'none'; $('#br-info').textContent='';
+  $$('#br-side button').forEach(b=>{ b.setAttribute('aria-pressed',b.dataset.v===BR_SIDE); if(b.dataset.v==='online') b.textContent=(o&&o.name)||'Online'; });
+  if(onl) $('#br-info').textContent='Učitavam…';
+  let d; try{ d = await api((onl?'/api/online/dir?'+(fresh?'fresh=1&':''):'/api/dir?')+'path='+encodeURIComponent(path)); if(nth!==BR_N) return; $('#br-info').textContent=''; }catch(e){
+    if(nth!==BR_N) return; $('#br-info').textContent='';
+    if(root&&path!==root&&(moved||onl)) return loadDir(root);      // te mape na drugoj lokaciji nema
+    browsePath=path; $('#br-crumbs').innerHTML=''; $('#br-all').style.visibility='hidden'; $('#br-table tbody').innerHTML=`<tr><td colspan="5" class="empty">${esc(e.message)}</td></tr>`; return; }
   browsePath = d.path; $('#br-root').value = d.root.path;
   $('#br-crumbs').innerHTML = d.crumbs.map(c=>`<a data-path="${esc(c.path)}">${esc(c.name)}</a>`).join(' / ');
   const rows = [...(d.children||[]).filter(c=>c.is_dir), ...d.file_entries];
@@ -1134,10 +1172,10 @@ async function loadDir(path){
   $('#br-all').style.visibility = del?'':'hidden';
   $('#br-table tbody').innerHTML = rows.map(r=>{
     const name = r.is_dir ? `<a class="dir" data-path="${esc(r.path)}">📁 ${esc(r.name)}</a>` : `<span>${esc(r.name)}</span>${r.nlink>1?' <span class="pill" title="Hardlink – postoji još jedna kopija na istom disku">hardlink</span>':''}`;
-    return `<tr><td>${del?`<input type="checkbox" class="sel" data-key="${esc(r.path)}" data-size="${r.size}" ${SEL.has(r.path)?'checked':''}>`:''}</td>
+    return `<tr><td>${del?`<input type="checkbox" class="sel" ${onl?'data-mode="online"':''} data-key="${esc(r.path)}" data-size="${r.size}" ${SEL.has(r.path)&&SEL_MODE===(onl?'online':'paths')?'checked':''}>`:''}</td>
       <td>${name}</td><td class="num"><div class="sizebar"><div class="bar"><i style="width:${(r.size/max*100).toFixed(1)}%"></i></div>${fmt(r.size)}</div></td>
       <td class="num muted">${r.is_dir? r.files.toLocaleString('hr-HR') : ''}</td><td class="num muted">${fdate(r.mtime)}</td></tr>`;
-  }).join('') || '<tr><td colspan="5" class="empty">Prazno</td></tr>';
+  }).join('') || `<tr><td colspan="5" class="empty">${onl?'Ovdje na online pohrani nema ničega':'Prazno'}</td></tr>`;
   $$('#br-crumbs a, #br-table a.dir').forEach(a=>a.onclick=()=>loadDir(a.dataset.path));
 }
 bindAll('#br-all','#br-table');
@@ -1493,21 +1531,40 @@ async function loadJunk(){
 bindAll('#j-all','#j-table'); bindAll('#e-all','#e-table');
 
 // ---------------- kanta ----------------
+const onDel=x=>x.path.split('/')[0].endsWith('-obrisano');
+function onAsk(t){ const n=t.filter(onDel).length;
+  return 'Trajno obrisati sve iz kante na online pohrani? '+(n?`PAZI: ${n} od ${t.length} obrisano je u Pregledniku i ne postoji nigdje drugdje. `:'Na NAS-u ostaju. ')+'Ovo se ne može poništiti.'; }
+// kanta na online pohrani: učitava se zasebno, jer popis dolazi preko NAS-a
+async function loadTrashOn(){
+  const box=$('#t-online'); if(!box.innerHTML) box.innerHTML='';
+  let d; try{ d=await api('/api/online/trash'); }catch(e){ box.innerHTML=''; return; }
+  if(!d.on){ box.innerHTML=''; return; }
+  const nm=d.name&&d.name!=='online'?` · ${esc(d.name)}`:'', sum=d.items.reduce((a,x)=>a+x.size,0);
+  const row=x=>{ const [b,...p]=x.path.split('/'), m=b.match(/^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)/);
+    return `<tr><td class="path">${esc(p.join('/'))}</td><td><span class="pill">${x.kind?'serija':'film'}</span></td><td class="muted">${m?`${m[3]}.${m[2]}.${m[1]}. ${m[4]}:${m[5]}`:''}</td><td>${onDel(x)?'<span class="pill warn">obrisano · nema na NAS-u</span>':'<span class="pill ok">vraćeno na NAS</span>'}</td><td class="num">${fmt(x.size)}</td><td style="width:90px">${onDel(x)?`<button class="btn" data-onrest="${esc(x.path)}" data-k="${esc(x.kind||'')}" ${d.allow?'':'disabled'}>Vrati</button>`:''}</td></tr>`; };
+  box.innerHTML=`<div class="section"><h2>Na online pohrani${nm}</h2>`+(d.error?`<div class="note warn">Popis nije učitan: ${esc(d.error)}</div>`:
+    `<div class="toolbar"><button class="btn danger" id="t-on-empty" ${d.items.length&&d.allow?'':'disabled'}>Isprazni kantu na online pohrani</button><span class="sub">${d.items.length?`${d.items.length} ${d.items.length%10===1&&d.items.length%100!==11?'stavka':'stavki'} · ${fmt(sum)}`:''}</span></div>`+
+    (d.items.length?`<p class="sub">Ova kanta ne prazni se sama. Što je vraćeno na NAS, ovdje je samo stara kopija. Što je obrisano u Pregledniku, postoji samo ovdje i može se vratiti.</p><div class="card" style="padding:0"><table>${d.items.map(row).join('')}</table></div>`:'<div class="card empty">Kanta je prazna</div>'))+'</div>';
+  $$('[data-onrest]').forEach(x=>x.onclick=async()=>{ x.disabled=true; try{ const r=await api('/api/online/trash/restore',{path:x.dataset.onrest,kind:x.dataset.k}); toast('Vraćeno na online pohranu: '+r.restored); }catch(e){ toast(e.message,true); } loadTrashOn(); });
+  const b=$('#t-on-empty'); if(b) b.onclick=async()=>{ if(!confirm(onAsk(d.items))) return; b.disabled=true;
+    try{ const r=await api('/api/online/trash/empty',{}); toast('Obrisano '+fmt(r.freed)); }catch(e){ toast(e.message,true); } loadTrashOn(); };
+}
 async function loadTrash(){
+  loadTrashOn();
   let d; try{ d=await api('/api/trash'); }catch(e){ return toast(e.message,true); }
   $('#t-note').innerHTML = OV.config.trash ? `Obrisane stavke se premještaju u <code>.jellyclean-trash</code> unutar iste medijske mape (bez kopiranja, trenutno). Prostor se oslobađa tek pražnjenjem. Automatsko pražnjenje: ${d.trash_days>0?`nakon ${d.trash_days} dana`:'isključeno'}.` : 'Kanta je isključena (TRASH_MODE=false) – brisanje je odmah trajno.';
   const total = d.batches.reduce((a,b)=>a+b.size,0);
-  $('#t-sum').textContent = `${d.batches.length} brisanja · ${fmt(total)}`;
+  $('#t-sum').textContent = `${d.batches.length} ${d.batches.length%10===1&&d.batches.length%100!==11?'brisanje':'brisanja'} · ${fmt(total)}`;
   $('#t-empty-all').disabled = !d.batches.length;
   $('#t-list').innerHTML = d.batches.map(b=>`<div class="card" style="margin-bottom:12px;padding:0">
-    <div style="display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)"><b>${esc(b.root)}</b><span class="muted">${esc(b.batch.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/,'$3.$2.$1. $4:$5').replace(/-online$/,''))}</span>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)"><b>${esc(b.root)}</b><span class="muted">${esc(b.batch.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/,'$3.$2.$1. $4:$5').replace(/-online$/,''))}</span>
       ${/-online$/.test(b.batch)?'<span class="pill ok">prebačeno online · prazniš sam</span>':''}${b.age_days!=null&&d.trash_days>0?`<span class="pill">auto-brisanje za ${Math.max(0,Math.ceil(d.trash_days-b.age_days))} d</span>`:''}<div class="spacer"></div><b>${fmt(b.size)}</b>
       <button class="btn danger" data-empty="${esc(b.path)}">Obriši trajno</button></div>
     <table>${b.items.map(i=>`<tr><td class="path">${esc(i.original)}</td><td class="num">${fmt(i.size)}</td><td style="width:110px"><button class="btn" data-restore="${esc(i.path)}" ${i.exists_original?'disabled title="Na originalnoj lokaciji već nešto postoji"':''}>Vrati</button></td></tr>`).join('')}</table></div>`).join('') || '<div class="card empty">Kanta je prazna</div>';
   $$('[data-restore]').forEach(b=>b.onclick=async()=>{ try{ const r=await api('/api/trash/restore',{path:b.dataset.restore}); toast('Vraćeno: '+r.restored); loadTrash(); loadOverview(); }catch(e){ toast(e.message,true) } });
   $$('[data-empty]').forEach(b=>b.onclick=async()=>{ if(!confirm('Trajno obrisati ovu grupu? Ovo se ne može poništiti.')) return; try{ const r=await api('/api/trash/empty',{path:b.dataset.empty}); toast('Oslobođeno '+fmt(r.freed)); loadTrash(); loadOverview(); }catch(e){ toast(e.message,true) } });
 }
-$('#t-empty-all').onclick = async ()=>{ if(!confirm('Trajno isprazniti cijelu kantu? Ovo se ne može poništiti.')) return; try{ const r=await api('/api/trash/empty',{}); toast('Oslobođeno '+fmt(r.freed)); loadTrash(); loadOverview(); }catch(e){ toast(e.message,true) } };
+$('#t-empty-all').onclick = async ()=>{ if(!confirm('Trajno isprazniti kantu na NAS-u? Ovo se ne može poništiti.')) return; try{ const r=await api('/api/trash/empty',{}); toast('Oslobođeno '+fmt(r.freed)); loadTrash(); loadOverview(); }catch(e){ toast(e.message,true) } };
 
 
 // ---------------- jellyfin config ----------------
@@ -3146,7 +3203,7 @@ async function onStart(op,folders,kind='movie'){
 function renderOnTrash(){
   const t=ON.trash||[], box=$('#on-trash'); if(!t.length){ box.innerHTML=''; return; }
   box.innerHTML=`<div class="section"><h2>Kanta na online pohrani</h2><div class="card"><div class="toolbar" style="margin:0"><span>${[[t.filter(x=>!x.kind).length,'movie'],[t.filter(x=>x.kind).length,'series']].filter(x=>x[0]).map(x=>onN(...x)).join(', ')} · ${fmt(t.reduce((a,x)=>a+x.size,0))}</span><div class="spacer"></div><button class="btn danger" id="on-te">Obriši trajno</button></div><div class="sub">${t.map(x=>esc(x.path.split('/').slice(1).join('/'))).join(' · ')}</div></div></div>`;
-  $('#on-te').onclick=async()=>{ if(!confirm('Trajno obrisati sve iz kante na online pohrani? Na NAS-u ostaju. Ovo se ne može poništiti.')) return; try{ const r=await api('/api/online/trash/empty',{}); toast('Obrisano '+fmt(r.freed)); loadOn(); }catch(e){ toast(e.message,true); } };
+  $('#on-te').onclick=async()=>{ if(!confirm(onAsk(t))) return; try{ const r=await api('/api/online/trash/empty',{}); toast('Obrisano '+fmt(r.freed)); loadOn(); }catch(e){ toast(e.message,true); } };
 }
 $('#on-settings').addEventListener('click',e=>{ const c=e.target.closest('[data-copy]'); if(!c) return;
   const n=$('#'+c.dataset.copy);
@@ -3180,13 +3237,14 @@ function renderOnSet(){
      <span>Pohrana u rcloneu</span>${onIn('tv_remote','pohrana:media/tv')}</div>
     <div class="toolbar" style="margin:0"><button class="btn primary" id="ons-setup">Postavi pristup</button><button class="btn" id="ons-verify" ${c.host?'':'disabled'}>Provjeri vezu</button><button class="btn danger" id="ons-revoke" ${c.host?'':'disabled'}>Ukloni pristup</button></div>
     ${v?`<p class="sub">Zadnja uspješna provjera ${fdate(v.at)} · ${esc(v.rclone||'')}${v.view_mounted?'':' · <span style="color:var(--warn)">online mapa na NAS-u nije spojena</span>'}${v.tv&&!v.tv.view_mounted?' · <span style="color:var(--warn)">online mapa za serije nije spojena</span>':''}</p>`:''}<div id="ons-res"></div></div>
-   <div><div class="card"><h3>Prebacivanje</h3><div class="sr-form"><span>Prebacivanja odjednom</span><select id="ons-parallel" style="max-width:100px">${[1,2,3,4].map(n=>`<option ${n===c.parallel?'selected':''}>${n}</option>`).join('')}</select>
-     <span>Ne diraj između</span>${onIn('quiet','npr. 03:55-04:15')}</div><p class="sub">U tom vremenu ne počinje ništa novo i ne miču se originali. Korisno ako se tada usklađuju poslužitelji.</p></div>
+   <div><div class="card"><h3>Prebacivanje</h3><div class="sr-form"><span>Slanja online odjednom</span><select id="ons-parallel_up" style="max-width:100px">${[1,2,3,4,5,6,7,8].map(n=>`<option ${n===c.parallel_up?'selected':''}>${n}</option>`).join('')}</select>
+     <span>Vraćanja na NAS odjednom</span><select id="ons-parallel_down" style="max-width:100px">${[1,2,3,4,5,6,7,8].map(n=>`<option ${n===c.parallel_down?'selected':''}>${n}</option>`).join('')}</select>
+     <span>Ne diraj između</span>${onIn('quiet','npr. 03:55-04:15')}</div><p class="sub">U tom vremenu ne počinje ništa novo i ne miču se originali. Korisno ako se tada usklađuju poslužitelji.</p><p class="sub">Broj odjednom je broj filmova ili serija koji se kopiraju istovremeno. Svaki treba barem jednu vezu prema pohrani, a dio veza treba ostati slobodan za gledanje. Jellyfin se provjerava jednom, kad se sve prekopira.</p></div>
     <div class="card" style="margin-top:14px"><h3>Radarr</h3><p class="sub">Da Radarr zna za novo mjesto filma i ne preuzme ga ponovno.</p><div class="sr-form"><span>Adresa</span>${onIn('radarr_url','https://radarr.primjer.com')}<span>API ključ</span>${onKey('radarr_key')}</div><button class="btn" data-ontest="radarr">Spremi i provjeri</button> <span class="sub" id="ont-radarr"></span></div>
     <div class="card" style="margin-top:14px"><h3>Sonarr</h3><p class="sub">Isto za serije. Iz Sonarra se vidi i je li serija završena i cijela, jer samo takve idu online.</p><div class="sr-form"><span>Adresa</span>${onIn('sonarr_url','https://sonarr.primjer.com')}<span>API ključ</span>${onKey('sonarr_key')}</div><button class="btn" data-ontest="sonarr">Spremi i provjeri</button> <span class="sub" id="ont-sonarr"></span></div>
     <div class="card" style="margin-top:14px"><h3>Tracearr <span class="pill">nije obavezno</span></h3><p class="sub">Broj gledanja i zadnje gledanje sa svih poslužitelja. Bez njega se koristi samo Jellyfin.</p><div class="sr-form"><span>Adresa</span>${onIn('tracearr_url','https://tracearr.primjer.com')}<span>API ključ</span>${onKey('tracearr_key')}</div><button class="btn" data-ontest="tracearr">Spremi i provjeri</button> <span class="sub" id="ont-tracearr"></span></div>
     <div class="toolbar" style="margin:14px 0 0"><button class="btn primary" id="ons-save">Spremi postavke</button></div></div></div>`;
-  const val=()=>{ const o={}; ['name','local','view','nas_local','nas_view','rclone_conf','remote','owner','quiet','radarr_url','tracearr_url','radarr_key','tracearr_key','sonarr_url','sonarr_key','tv_local','tv_view','tv_nas_local','tv_nas_view','tv_remote','ssh_cmd'].forEach(k=>o[k]=$('#ons-'+k).value.trim()); o.parallel=Number($('#ons-parallel').value); o.files=Number($('#ons-files').value); return o; };
+  const val=()=>{ const o={}; ['name','local','view','nas_local','nas_view','rclone_conf','remote','owner','quiet','radarr_url','tracearr_url','radarr_key','tracearr_key','sonarr_url','sonarr_key','tv_local','tv_view','tv_nas_local','tv_nas_view','tv_remote','ssh_cmd'].forEach(k=>o[k]=$('#ons-'+k).value.trim()); ['parallel_up','parallel_down','files'].forEach(k=>o[k]=Number($('#ons-'+k).value)); return o; };
   const save=async()=>{ ON.cfg=await api('/api/online/options',val()); ['radarr_key','tracearr_key','sonarr_key'].forEach(k=>{ const i=$('#ons-'+k); i.value=''; if(ON.cfg['has_'+k]) i.placeholder='spremljen - prazno = ostaje isti'; }); };
   $('#ons-save').onclick=async()=>{ try{ await save(); toast('Spremljeno'); ON_SET=true; $('#on-setbtn').click(); loadOn(); }catch(e){ toast(e.message,true); } };
   $$('[data-ontest]').forEach(b=>b.onclick=async()=>{ const o=$('#ont-'+b.dataset.ontest); b.disabled=true; o.textContent='Provjeravam…'; o.style.color='';

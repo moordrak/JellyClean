@@ -5,7 +5,7 @@ Web servis za pregled i čišćenje prostora na Jellyfin poslužitelju. Nema van
 ## Što radi
 
 - **Pregled**: slobodan i zauzet prostor po disku, veličina svake medijske mape i njezinih najvećih podmapa, podjela po vrsti sadržaja (video, titlovi, slike, nfo) i po ekstenziji.
-- **Preglednik**: prolaz kroz mape sortirane po veličini (kao `ncdu`), s mogućnošću označavanja i brisanja.
+- **Preglednik**: prolaz kroz mape sortirane po veličini (kao `ncdu`), s mogućnošću označavanja i brisanja. Ako je postavljen Online Storage, prekidač *NAS | online pohrana* isto to pokazuje za online pohranu, a obrisano ide u kantu na toj pohrani.
 - **Najveće datoteke**: filtri po minimalnoj veličini, starosti, ekstenziji, dijelu putanje i mapi.
 - **Jellyfin** (preko API-ja):
   - filmovi i serije s podatkom tko ih je pogledao, kad su zadnji put gledani i kad su dodani
@@ -269,6 +269,8 @@ Prije postavljanja na NAS-u trebaju:
 U *Postavke* upiši podatke i klikni **Postavi pristup**. Dobiješ naredbu koju jednom pokreneš na NAS-u. Ona upisuje skriptu i ključ koji smije pokrenuti samo tu skriptu, i samo s adrese JellyCleana.
 
 **Više datoteka odjednom.** Zadano se kopira jedna po jedna, jer pohrane često dopuštaju malo istovremenih veza. *Datoteka odjednom* (do 8) ubrzava serije. Broj vrijedi za sve poslove zajedno, s time da svaki dobije barem jednu. Kod filma s jednom velikom datotekom nema razlike.
+
+**Više filmova ili serija odjednom.** *Slanja online odjednom* i *Vraćanja na NAS odjednom* (1 do 8, zadano 2) određuju koliko se naslova kopira istovremeno. Kad se sve prekopira i usporedi, Jellyfin se obavijesti jednom za sve, a tek nakon toga originali idu u kantu.
 
 **Sve preko jedne veze.** Ako pohrana radi preko SFTP-a, u *SSH naredba za rclone* možeš upisati svoju `ssh` naredbu. rclone tada ne otvara svoje veze, nego koristi nju. Primjer s dijeljenom vezom (prvi prijenos je otvori, ostali idu kroz nju):
 
