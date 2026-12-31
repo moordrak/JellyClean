@@ -19,10 +19,11 @@ import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-APP_VERSION = "2.14.0"
+APP_VERSION = "2.15.0"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 
@@ -1882,7 +1883,7 @@ import subprocess
 HEX32 = re.compile(r"^[0-9a-f]{32}$")
 
 
-HELPER_VERSION = 15
+HELPER_VERSION = 16
 
 # NVENC patch: keylase/nvidia-patch, zakucana provjerena verzija. Skripta se ne sprema u ovaj
 # repozitorij (nema licence za redistribuciju) - preuzima se s GitHuba i provjerava sha256 ovdje
@@ -2068,6 +2069,106 @@ op_dbfix() {
   for f in "$DB" "$DB-wal" "$DB-shm"; do [ -f "$f" ] && cp -a "$f" "$f.jellyclean-$ts.bak"; done
   echo "BACKUP $DB.jellyclean-$ts.bak"
   jf_dbpy fix "$DB" "$tmp"
+  rm -f "$tmp"
+  if jf_ctl start; then echo "STARTED $JNAME"; else echo "WARN Jellyfin ($JNAME) se nije ponovno pokrenuo - pokreni ga ručno"; fi
+}
+
+# ---- mrtve veze: naslov je označen kao druga verzija stavke koje više nema ----
+jf_linkpy() {
+python3 - "$@" <<'PYEOF'
+import json, os, sqlite3, sys, uuid
+mode, db = sys.argv[1:3]
+bad = "FAIL" if mode == "fix" else "ERR"
+def norm(v):
+    if isinstance(v, (bytes, bytearray)) and len(v) == 16:
+        return uuid.UUID(bytes_le=bytes(v)).hex
+    return str(v or "").replace("-", "").lower()
+def dead(con):
+    ids = set(norm(r[0]) for r in con.execute("SELECT Id FROM BaseItems"))
+    return [(rid, norm(i), p) for rid, i, p in con.execute(
+        "SELECT rowid, Id, PrimaryVersionId FROM BaseItems WHERE PrimaryVersionId IS NOT NULL")
+        if norm(p) and norm(p) not in ids]
+def count(con, where=""):
+    return con.execute("SELECT COUNT(*) FROM BaseItems" + where).fetchone()[0]
+try:
+    if mode == "fix":
+        con = sqlite3.connect(db, timeout=30, isolation_level=None)
+    else:
+        con = sqlite3.connect("file:" + db.replace("%", "%25").replace("?", "%3f").replace("#", "%23") + "?mode=ro",
+                              uri=True, timeout=30)
+    cols = set(r[1] for r in con.execute("PRAGMA table_info(BaseItems)"))
+    if not set(("Id", "Name", "Path", "Type", "PrimaryVersionId", "SeriesId", "SeriesName", "ParentIndexNumber",
+                "IndexNumber")) <= cols:
+        print(bad, "baza nema očekivanu tablicu BaseItems - nepoznata verzija sheme, ništa nije mijenjano"); sys.exit(0)
+    if mode == "check":
+        for rid, i, _p in dead(con):
+            n, p, t, sid, sn, s, e = con.execute("SELECT Name, Path, Type, SeriesId, SeriesName, ParentIndexNumber, "
+                                                 "IndexNumber FROM BaseItems WHERE rowid = ?", (rid,)).fetchone()
+            print("LINK", json.dumps(dict(id=i, name=n, path=p, type=(t or "").split(".")[-1], sid=norm(sid),
+                                          series=sn, s=s, e=e)))
+        print("LINKSOK", count(con))
+    else:
+        want = set(x.strip() for x in open(sys.argv[3], encoding="utf-8") if x.strip())
+        # kopija kroz SQLite: jedna potpuna datoteka, i kad je dio promjena još u jellyfin.db-wal
+        bak = sys.argv[4]
+        try:
+            dst = sqlite3.connect(bak)
+            con.backup(dst, pages=20000)
+            good = dst.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok" and count(dst) == count(con)
+            dst.close()
+            st = os.stat(db)
+            os.chown(bak, st.st_uid, st.st_gid)
+            os.chmod(bak, st.st_mode & 0o777)
+        except (sqlite3.Error, OSError) as e:
+            good = False
+            print("WARN kopija: %s" % e)
+        if not good:
+            if os.path.exists(bak):
+                os.unlink(bak)
+            print("FAIL kopija baze nije uspjela, ništa nije promijenjeno"); sys.exit(0)
+        print("BACKUP", bak)
+        con.execute("BEGIN IMMEDIATE")
+        total, linked = count(con), count(con, " WHERE PrimaryVersionId IS NOT NULL")
+        rows = [r for r in dead(con) if r[1] in want]
+        n = sum(con.execute("UPDATE BaseItems SET PrimaryVersionId = NULL WHERE rowid = ? AND PrimaryVersionId = ?",
+                            (rid, p)).rowcount for rid, _i, p in rows)
+        if n != len(rows) or count(con) != total or count(con, " WHERE PrimaryVersionId IS NOT NULL") != linked - n:
+            con.execute("ROLLBACK")
+            print("FAIL broj zapisa se ne slaže, ništa nije promijenjeno"); sys.exit(0)
+        con.execute("COMMIT")
+        print("RES", n)
+    con.close()
+except sqlite3.Error as e:
+    print(bad, "baza: %s" % e)
+PYEOF
+}
+jf_dbfree() { df -B1 -P "$(dirname "$DB")" 2>/dev/null | awk 'NR==2{print $4}'; }
+op_linkcheck() {
+  jf_db
+  if [ ! -f "$DB" ]; then echo "ERR Jellyfin baza nije pronađena ($DATA/data/jellyfin.db)"; return; fi
+  command -v python3 >/dev/null 2>&1 || { echo "ERR na Jellyfin računalu nema python3 (potreban za čitanje baze)"; return; }
+  jf_find_ctl
+  echo "CTL ${JCTL:-none} ${JNAME:--}"
+  echo "DB $(sz "$DB") $DB"
+  echo "FREE $(jf_dbfree)"
+  jf_linkpy check "$DB"
+}
+op_linkfix() {
+  tmp=$(mktemp); cat > "$tmp"
+  jf_db
+  if [ ! -f "$DB" ]; then echo "ERR Jellyfin baza nije pronađena"; rm -f "$tmp"; return; fi
+  command -v python3 >/dev/null 2>&1 || { echo "ERR na Jellyfin računalu nema python3"; rm -f "$tmp"; return; }
+  jf_find_ctl
+  [ -n "$JCTL" ] || { echo "ERR ne znam kako zaustaviti Jellyfin (nije pronađen Docker kontejner ni systemd servis)"; rm -f "$tmp"; return; }
+  need=$(( $(sz "$DB") + 300000000 )); [ -f "$DB-wal" ] && need=$((need + $(sz "$DB-wal")))
+  free=$(jf_dbfree)
+  [ "${free:-0}" -gt "$need" ] || { echo "ERR nema dovoljno mjesta za kopiju baze, Jellyfin nije diran"; rm -f "$tmp"; return; }
+  trap '' HUP PIPE     # i ako veza pukne, Jellyfin se mora ponovno pokrenuti
+  if jf_ctl stop; then
+    echo "STOPPED $JNAME"
+    sleep 3
+    jf_linkpy fix "$DB" "$tmp" "$DB.jellyclean-$(date +%Y%m%d-%H%M%S).bak"
+  else echo "FAIL zaustavljanje Jellyfina ($JNAME) nije uspjelo, ništa nije promijenjeno"; fi
   rm -f "$tmp"
   if jf_ctl start; then echo "STARTED $JNAME"; else echo "WARN Jellyfin ($JNAME) se nije ponovno pokrenuo - pokreni ga ručno"; fi
 }
@@ -2630,6 +2731,8 @@ main() {
     delmeta) op_delmeta ;;
     dbcheck) op_dbcheck ;;
     dbfix) op_dbfix ;;
+    linkcheck) op_linkcheck ;;
+    linkfix) op_linkfix ;;
     fileinfo) op_fileinfo "$@" ;;
     enctest) op_enctest "$@" ;;
     enckill) op_enckill ;;
@@ -3396,19 +3499,221 @@ PC = _SrvProxy("pc")
 # Kad se datoteka ponovno kodira uz zadržan datum, Jellyfin ne primijeti promjenu: u bazi ostaju stara
 # veličina i stari raspored zvuka i titlova. Traži se po veličini, a ispravlja osvježavanjem kroz API.
 # Datoteke se ne diraju.
+# Druga vrsta greške su mrtve veze: naslov je u bazi označen kao druga verzija stavke koje više nema
+# (PrimaryVersionId), pa player dobije prazan popis i ništa ne pokrene. To se kroz API ne vidi niti se može
+# ispraviti, zato se čita i mijenja baza, i to samo dok je Jellyfin zaustavljen.
+
+class LabelError(Exception):
+    pass
+
+
+HEVC_BAD, HEVC_GOOD = b"\x01\x01\x60\x00\x00\x00", b"\x01\x02\x20\x00\x00\x00"
+MKV_TRACKS, MKV_CLUSTER = 0x1654AE6B, 0x1F43B675
+
+
+def bad_label(streams):
+    """Video je 10-bitni HEVC, a piše da je Main (8-bitni). Preglednik tada odbije sliku."""
+    return any(x.get("Type") == "Video" and (x.get("Codec") or "").lower() in ("hevc", "h265")
+               and x.get("Profile") == "Main" and (x.get("BitDepth") == 10 or "10" in (x.get("PixelFormat") or ""))
+               for x in streams or [])
+
+
+def _mkv_el(f, p):
+    """Element na mjestu p -> (id, početak sadržaja, veličina)"""
+    f.seek(p)
+    b = f.read(12)
+    n = next((k for k in range(1, 5) if b and b[0] & (0x80 >> (k - 1))), 0)
+    m = next((k for k in range(1, 9) if len(b) > n and b[n] & (0x80 >> (k - 1))), 0) if n else 0
+    if not m or len(b) < n + m:
+        raise LabelError("datoteka nije ispravan MKV")
+    size = int.from_bytes(b[n:n + m], "big") & ((1 << (7 * m)) - 1)
+    return int.from_bytes(b[:n], "big"), p + n + m, None if size == (1 << (7 * m)) - 1 else size
+
+
+def _mkv_parts(f, end):
+    """Elementi prve razine unutar segmenta: (id, početak sadržaja, kraj)"""
+    f.seek(0)
+    if f.read(4) != b"\x1a\x45\xdf\xa3":
+        raise LabelError("ispravljati se može samo MKV")
+    i, d, z = _mkv_el(f, 0)
+    if z is None:
+        raise LabelError("datoteka nije ispravan MKV")
+    i, p, z = _mkv_el(f, d + z)
+    if i != 0x18538067:
+        raise LabelError("datoteka nije ispravan MKV")
+    stop = end if z is None else p + z
+    if stop > end:
+        raise LabelError("datoteka je nepotpuna")
+    while p < stop:
+        i, d, z = _mkv_el(f, p)
+        if z is None or d + z > stop:
+            raise LabelError("neobičan zapis MKV-a")
+        yield i, d, d + z
+        p = d + z
+
+
+def hevc_label(f, end):
+    """Kriva oznaka u zaglavlju -> (mjesto u Tracks, VPS, SPS); None ako je oznaka već ispravna."""
+    for i, a, b in _mkv_parts(f, end):
+        if i == MKV_CLUSTER:
+            break
+        if i != MKV_TRACKS:
+            continue
+        if b - a > 1 << 26:
+            break
+        f.seek(a)
+        t = f.read(b - a)
+        k = t.find(HEVC_BAD)
+        if k < 0 and t.find(HEVC_GOOD) >= 0:
+            return None
+        if k < 0 or t.find(HEVC_BAD, k + 1) >= 0 or len(t) < k + 23 or t[k + 17] & 7 != 2:
+            break
+        q, nal = k + 23, {}
+        for _ in range(t[k + 22]):
+            kind, cnt = t[q] & 63 if q < len(t) else 0, int.from_bytes(t[q + 1:q + 3], "big")
+            q += 3
+            for _ in range(cnt):
+                z = int.from_bytes(t[q:q + 2], "big")
+                nal.setdefault(kind, []).append(t[q + 2:q + 2 + z])
+                q += 2 + z
+                if q > len(t):
+                    raise LabelError("neobično zaglavlje videa")
+        v, s = nal.get(32, []), nal.get(33, [])
+        if len(v) == len(s) == 1 and v[0][:2] == b"\x40\x01" and v[0][6:8] == b"\x01\x60" \
+                and s[0][:2] == b"\x42\x01" and s[0][3:5] == b"\x01\x60":
+            return k, v[0], s[0]
+        break
+    raise LabelError("neobično zaglavlje videa")
+
+
+def label_chunks(f, end, old):
+    """Cijela datoteka u komadima s ispravljenom oznakom. U old se upisuju stari bajtovi: mjesto -> vrijednost."""
+    lab = hevc_label(f, end)
+    if not lab:
+        raise LabelError("oznaka je već ispravna")
+    k, vps, sps = lab
+    pos = 0
+    for i, a, b in _mkv_parts(f, end):
+        if i not in (MKV_TRACKS, MKV_CLUSTER):
+            continue
+        yield from file_chunks(f, pos, a)
+        if b - a > 1 << 28:
+            raise LabelError("neobičan zapis MKV-a")
+        f.seek(a)
+        t = f.read(b - a)
+        if len(t) != b - a:
+            raise LabelError("datoteka se ne može pročitati do kraja")
+        new = {k + 1: 2, k + 2: 0x20} if i == MKV_TRACKS else {}
+        for x, off in ((vps, 6), (sps, 3)):
+            p = t.find(x)
+            while p >= 0:
+                new[p + off], new[p + off + 1] = 2, 0x20
+                p = t.find(x, p + 1)
+        if new:
+            y = bytearray(t)
+            for p, v in new.items():
+                y[p] = v
+            if t[:2] == b"\xbf\x84":       # MKV ima vlastiti kontrolni zbroj
+                if zlib.crc32(t[6:]).to_bytes(4, "little") != t[2:6]:
+                    raise LabelError("datoteka je oštećena, kontrolni zbroj ne odgovara")
+                y[2:6] = zlib.crc32(y[6:]).to_bytes(4, "little")
+                new.update(dict.fromkeys(range(2, 6)))
+            old.update((a + p, t[p]) for p in new if t[p] != y[p])
+            t = bytes(y)
+        yield t
+        pos = b
+    yield from file_chunks(f, pos, end)
+
+
+def file_chunks(f, a, b):
+    f.seek(a)
+    while a < b:
+        x = f.read(min(1 << 22, b - a))
+        if not x:
+            raise LabelError("datoteka se ne može pročitati do kraja")
+        a += len(x)
+        yield x
+
+
+def old_chunks(f, end, old):
+    """Cijela datoteka s vraćenim starim bajtovima."""
+    at, n, pos = sorted(old), 0, 0
+    for x in file_chunks(f, 0, end):
+        y = bytearray(x)
+        while n < len(at) and at[n] < pos + len(x):
+            y[at[n] - pos] = old[at[n]]
+            n += 1
+        pos += len(x)
+        yield bytes(y)
+
+
+class LabelUndo:
+    """DATA_DIR/metafix-povrat/<id>.json: stari bajtovi, dovoljni da se datoteka vrati točno kakva je bila."""
+    def __init__(self):
+        self.lock, self.cache = threading.Lock(), {}
+
+    def file(self, i):
+        return os.path.join(CFG["data_dir"], "metafix-povrat", i + ".json")
+
+    def load(self, i):
+        with open(self.file(i), encoding="utf-8") as f:
+            return json.load(f)
+
+    def save(self, i, rec):
+        os.makedirs(os.path.dirname(self.file(i)), exist_ok=True)
+        tmp = self.file(i) + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(rec, f, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, self.file(i))
+
+    def drop(self, i):
+        try:
+            os.unlink(self.file(i))
+        except OSError:
+            pass
+
+    def list(self):
+        try:
+            with os.scandir(os.path.dirname(self.file("x"))) as d:
+                now = {e.name[:-5]: e.stat().st_mtime_ns for e in d if HEX32.match(e.name[:-5]) and e.name.endswith(".json")}
+        except OSError:
+            now = {}
+        with self.lock:
+            for i in [i for i in self.cache if i not in now]:
+                del self.cache[i]
+            for i, m in now.items():
+                if self.cache.get(i, (0,))[0] != m:
+                    try:
+                        r = self.load(i)
+                        self.cache[i] = (m, {"id": i, "path": r["path"], "item": r.get("item") or i,
+                                             "label": r.get("label") or os.path.basename(r["path"])})
+                    except (OSError, ValueError, KeyError):
+                        continue
+            return sorted((v[1] for v in self.cache.values()), key=lambda x: x["label"].lower())
+
+
+LABEL_UNDO = LabelUndo()
+
 
 class MetaFix:
     WINDOW = 10         # najviše toliko naloga čeka u Jellyfinu, da se rad može prekinuti
     STEP = 1.5
     WAIT = 300          # toliko se čeka jedna stavka
     STALL = 900         # toliko se čeka ako Jellyfin ne završi ništa
+    BOOT = 1500         # toliko se čeka da se Jellyfin nakon popravka baze ponovno javi
     FIELDS = "Path,MediaSources,MediaStreams,DateCreated"
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.running = None      # None | "check" | "fix"
+        self.running = None      # None | "check" | "fix" | "links" | "labels" | "unlabel"
         self.error = None
-        self.cancelled = None    # što je prekinuto: "check" | "fix"
+        self.cancelled = None    # što je prekinuto: "check" | "fix" | "links"
+        self.links = None        # mrtve veze nađene u bazi
+        self.lreport = None
+        self.labels = None       # videozapisi s krivom oznakom: id -> zapis
+        self.vreport = None
         self.cancel_ev = threading.Event()
         self.progress = {"phase": "", "done": 0, "total": 0}
         self.items = {}          # id -> zapis
@@ -3420,7 +3725,16 @@ class MetaFix:
             return {"enabled": JF.enabled(), "running": self.running, "error": self.error,
                     "cancelled": self.cancelled, "progress": dict(self.progress),
                     "result": self.result and dict(self.result, items=list(self.items.values())),
-                    "report": self.report}
+                    "links": self.links and dict(self.links), "lreport": self.lreport, "report": self.report,
+                    "labels": None if self.labels is None else list(self.labels.values()),
+                    "undo": LABEL_UNDO.list(), "vreport": self.vreport}
+
+    def watching(self):
+        out = []
+        for s in JF.req("GET", "/Sessions", timeout=20) or []:
+            if s.get("NowPlayingItem"):
+                out.append(f"{s.get('UserName') or '?'} · {s['NowPlayingItem'].get('Name') or '?'}")
+        return out
 
     def cancel(self):
         if self.running:
@@ -3428,19 +3742,33 @@ class MetaFix:
             self.progress["phase"] = "Prekidam…"
         return {"cancelling": bool(self.running)}
 
-    def start(self, mode, ids=None):
+    def start(self, mode, ids=None, force=False):
         if not JF.enabled():
             raise SSHError("Metafix treba Jellyfin API (JELLYFIN_URL, JELLYFIN_API_KEY)")
+        if mode == "links" and not force:
+            who = self.watching()
+            if who:
+                raise SSHError("Jellyfin se sada koristi: " + ", ".join(who[:5]))
         with self.lock:
             if self.running:
                 raise SSHError("Metafix već radi")
             recs = [self.items[i] for i in dict.fromkeys(ids or []) if i in self.items]
-            if mode == "fix" and not recs:
-                raise SSHError("Nema odabranih stavki - pokreni provjeru ponovno")
+            if mode == "links":
+                recs = list((self.links or {}).get("items") or [])
+            if mode in ("labels", "unlabel"):
+                src = self.labels or {} if mode == "labels" else {x["id"]: x for x in LABEL_UNDO.list()}
+                recs = [src[i] for i in dict.fromkeys(ids or []) if i in src and not src[i].get("why")]
+            if mode != "check" and not recs:
+                raise SSHError("Nema mrtvih veza - pokreni provjeru ponovno" if mode == "links" else
+                               "Nema odabranih stavki - pokreni provjeru ponovno")
             self.running = mode
             self.error = self.cancelled = None
             if mode == "fix":
                 self.report = None
+            if mode == "links":
+                self.lreport = None
+            if mode in ("labels", "unlabel"):
+                self.vreport = None
             self.cancel_ev.clear()
             self.progress = {"phase": "Pokrećem…", "done": 0, "total": 0}
         CtxThread(target=self._work, args=(mode, recs), daemon=True).start()
@@ -3448,7 +3776,12 @@ class MetaFix:
 
     def _work(self, mode, recs):
         try:
-            self._check() if mode == "check" else self._fix(recs)
+            if mode == "links":
+                self._fix_links(recs)
+            elif mode in ("labels", "unlabel"):
+                self._fix_labels(recs, mode == "unlabel")
+            else:
+                self._check() if mode == "check" else self._fix(recs)
         except PathCheckCancelled:
             self.cancelled = mode
             log("Metafix: prekinuto")
@@ -3474,7 +3807,7 @@ class MetaFix:
 
     # -------------------------------------------------------- provjera ---
     def _check(self):
-        t0, start, total, found, seen = time.time(), 0, 0, {}, set()
+        t0, start, total, found, seen, labels = time.time(), 0, 0, {}, set(), {}
         n = {"ok": 0, "missing": 0, "unknown": 0}
         while True:
             self._stop()
@@ -3488,20 +3821,31 @@ class MetaFix:
                 if it.get("LocationType") == "Virtual":
                     continue
                 for ms in it.get("MediaSources") or []:
-                    self._one(it, ms, found, seen, n)
+                    self._one(it, ms, found, seen, n, labels)
             start += len(batch)
             self.progress.update(phase="Uspoređujem Jellyfin s diskom", done=start, total=total)
             if not batch or start >= total:
                 break
-        items = sorted(found.values(), key=lambda r: (r["type"] != "Movie", r["group"].lower(), r["s"], r["e"], r["label"]))
+        items = sorted(found.values(), key=self._key)
+        self.progress.update(phase="Provjeravam oznake videa", done=0, total=len(labels))
+        for x in labels.values():
+            self._stop()
+            x["why"] = self._label_why(x)
+            self.progress["done"] += 1
+        self.progress.update(phase="Tražim mrtve veze u bazi", done=0, total=0)
+        links = self._find_links()
+        self._stop()
         with self.lock:
             self.items = {r["id"]: r for r in items}
-            self.report = None
+            self.links, self.report, self.lreport, self.vreport = links, None, None, None
+            self.labels = {x["id"]: x for x in sorted(labels.values(), key=self._key)}
             self.result = {"time": now_iso(), "duration": round(time.time() - t0, 1),
                            "total": len(seen), "stale": len(items), **n}
-        log(f"Metafix: {len(items)} zastarjelih od {len(seen)}")
+        log(f"Metafix: {len(items)} zastarjelih od {len(seen)}, mrtvih veza "
+            f"{len(links['items']) if links['enabled'] and not links['error'] else 'nije provjereno'}"
+            f", krivih oznaka videa {len(labels)}")
 
-    def _one(self, it, ms, found, seen, n):
+    def _one(self, it, ms, found, seen, n, labels):
         path, iid = ms.get("Path") or "", (it.get("Id") or "").replace("-", "").lower()
         if (ms.get("Protocol") or "File") != "File" or not path or path in seen:
             return
@@ -3513,18 +3857,272 @@ class MetaFix:
             n["unknown"] += 1
         elif size == disk:
             n["ok"] += 1
+            if bad_label(ms.get("MediaStreams")):
+                x = self._rec(it, ms, iid, size, disk)
+                labels[x["id"]] = x
         else:
-            sid = (ms.get("Id") or "").replace("-", "").lower()     # druga verzija istog naslova ima svoj id
-            sid = sid if HEX32.match(sid) else iid
-            ep = it.get("Type") == "Episode"
-            s, e = it.get("ParentIndexNumber") or 0, it.get("IndexNumber") or 0
-            name = it.get("Name") or "?"
-            found[sid] = {"id": sid, "item": iid, "type": it.get("Type"), "path": path, "old": size, "new": disk,
-                          "group": (it.get("SeriesName") or "?") if ep else "Filmovi",
-                          "gid": ((it.get("SeriesId") or it.get("SeriesName") or "?") if ep else "movies"),
-                          "s": s, "e": e,
-                          "label": f"S{s:02d}E{e:02d} · {name}" if ep else
-                          name + (f" ({it['ProductionYear']})" if it.get("ProductionYear") else "")}
+            x = self._rec(it, ms, iid, size, disk)
+            found[x["id"]] = x
+
+    @staticmethod
+    def _rec(it, ms, iid, size, disk):
+        path = ms.get("Path") or ""
+        sid = (ms.get("Id") or "").replace("-", "").lower()     # druga verzija istog naslova ima svoj id
+        sid = sid if HEX32.match(sid) else iid
+        ep = it.get("Type") == "Episode"
+        s, e = it.get("ParentIndexNumber") or 0, it.get("IndexNumber") or 0
+        name = it.get("Name") or "?"
+        return {"id": sid, "item": iid, "type": it.get("Type"), "path": path, "old": size, "new": disk,
+                "group": (it.get("SeriesName") or "?") if ep else "Filmovi",
+                "gid": ((it.get("SeriesId") or it.get("SeriesName") or "?") if ep else "movies"),
+                "s": s, "e": e,
+                "label": f"S{s:02d}E{e:02d} · {name}" if ep else
+                name + (f" ({it['ProductionYear']})" if it.get("ProductionYear") else "")}
+
+    @staticmethod
+    def _key(r):
+        return r["type"] != "Movie", r["group"].lower(), r["s"], r["e"], r["label"]
+
+    # ---------------------------------------------------- kriva oznaka ---
+    @staticmethod
+    def _label_file(path):
+        """Putanja koju smijemo mijenjati, ili LabelError s razlogom."""
+        p = os.path.realpath(map_jf_path(path))
+        if any(is_within(p, x[1]) for x in map(ONLINE.roots, ONLINE_KINDS) if x):
+            raise LabelError("na online pohrani je, prvo je vrati na NAS")
+        if not media_root_for(p):
+            raise LabelError("izvan mapa koje JellyClean vidi")
+        if not os.access(os.path.dirname(p), os.W_OK):
+            raise LabelError("JellyClean ne smije pisati u tu mapu")
+        return p
+
+    def _label_why(self, x):
+        """Zašto se oznaka ne može ispraviti; None = može."""
+        try:
+            with open(self._label_file(x["path"]), "rb") as f:
+                hevc_label(f, os.fstat(f.fileno()).st_size)
+        except LabelError as e:
+            return str(e)
+        except OSError as e:
+            return e.strerror or str(e)
+
+    def _rewrite(self, r, undo):
+        """Napravi ispravljenu kopiju pokraj datoteke, provjeri je i tek tada zamijeni staru."""
+        p = self._label_file(r["path"])
+        with open(p, "rb") as f:
+            st = os.fstat(f.fileno())
+            if undo:
+                rec = LABEL_UNDO.load(r["id"])
+                if st.st_size != rec["size"] or abs(st.st_mtime_ns - rec["mtime_ns"] - 10 ** 9) >= 10 ** 9:
+                    raise LabelError("datoteka je u međuvremenu zamijenjena, pa je ne diram")
+                old, when = {int(a): b for a, b in rec["old"].items()}, rec["mtime_ns"]
+                chunks = old_chunks(f, st.st_size, old)
+            else:
+                if not hevc_label(f, st.st_size):
+                    return          # već je ispravljena, Jellyfin je samo mora ponovno pročitati
+                # sekunda više: preglednik inače dalje koristi zapamćeni početak stare datoteke
+                old, when = {}, st.st_mtime_ns + 10 ** 9
+                chunks = label_chunks(f, st.st_size, old)
+            if shutil.disk_usage(os.path.dirname(p)).free < st.st_size + (1 << 29):
+                raise LabelError("nema dovoljno mjesta za privremenu kopiju")
+            tmp = os.path.join(os.path.dirname(p), f".metafix-{r['id']}.tmp")
+            name = self.progress["phase"]
+            try:
+                h, n = hashlib.sha256(), 0
+                with open(tmp, "wb") as o:
+                    for x in chunks:
+                        self._stop()
+                        o.write(x)
+                        h.update(x)
+                        n += len(x)
+                        self.progress["phase"] = f"{name} · {n * 100 // st.st_size} %"
+                    o.flush()
+                    os.fsync(o.fileno())
+                self.progress["phase"] = f"{name} · provjeravam kopiju"
+                g = hashlib.sha256()
+                with open(tmp, "rb") as o:
+                    if hasattr(os, "posix_fadvise"):
+                        os.posix_fadvise(o.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+                    for x in file_chunks(o, 0, st.st_size):
+                        self._stop()
+                        g.update(x)
+                    if n != st.st_size or os.fstat(o.fileno()).st_size != n or g.digest() != h.digest():
+                        raise LabelError("kopija nije ispravno zapisana")
+                try:
+                    os.chown(tmp, st.st_uid, st.st_gid)
+                except OSError:
+                    pass
+                os.chmod(tmp, stat.S_IMODE(st.st_mode))
+                os.utime(tmp, ns=(st.st_atime_ns, when))
+                if self._playing(r):
+                    raise LabelError("netko je upravo gleda")
+                now = os.stat(p)
+                if (now.st_ino, now.st_size, now.st_mtime_ns) != (st.st_ino, st.st_size, st.st_mtime_ns):
+                    raise LabelError("datoteka se u međuvremenu promijenila")
+                if not undo:
+                    LABEL_UNDO.save(r["id"], {"path": r["path"], "item": r["item"], "size": st.st_size,
+                                              "mtime_ns": st.st_mtime_ns, "old": old, "label":
+                                              f"{r['group']} {r['label']}" if r["type"] == "Episode" else r["label"]})
+                os.replace(tmp, p)
+            finally:
+                if os.path.lexists(tmp):
+                    os.unlink(tmp)
+
+    @staticmethod
+    def _playing(r):
+        for s in JF.req("GET", "/Sessions", timeout=20) or []:
+            x = s.get("NowPlayingItem") or {}
+            if x and (x.get("Path") == r["path"] or (x.get("Id") or "").replace("-", "").lower() in (r["id"], r["item"])):
+                return True
+        return False
+
+    def _fix_labels(self, recs, undo):
+        t0, ok, failed, row = time.time(), [], [], 0
+        full = {r["id"]: f"{r['group']} {r['label']}" if r.get("type") == "Episode" else r["label"] for r in recs}
+        self.progress.update(phase="Pamtim datume i gledanost", done=0, total=len(recs))
+        before, marks, tried = self._read(recs), self._marks(recs), []
+        for r in recs:
+            if self.cancel_ev.is_set() or row >= 5:
+                break
+            self.progress["phase"] = ("Vraćam: " if undo else "Ispravljam: ") + full[r["id"]]
+            tried.append(r)
+            try:
+                if r["id"] not in before:
+                    raise LabelError("stavke više nema u Jellyfinu")
+                if self._playing(r):
+                    raise LabelError("netko je upravo gleda")
+                self._rewrite(r, undo)
+                self.progress["phase"] = "Čekam da je Jellyfin pročita: " + full[r["id"]]
+                JF.req("POST", f"/Items/{r['id']}/Refresh", {
+                    "MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "Default",
+                    "ReplaceAllMetadata": "false", "ReplaceAllImages": "false"})
+                end = time.time() + self.WAIT
+                while self._read([r]).get(r["id"], {}).get("bad") != undo:
+                    if time.time() > end:
+                        raise LabelError("datoteka je gotova, ali je Jellyfin još nije pročitao")
+                    time.sleep(self.STEP)
+                if undo:
+                    LABEL_UNDO.drop(r["id"])
+                ok.append(r)
+                row = 0
+            except PathCheckCancelled:
+                tried.pop()
+                break
+            except Exception as e:
+                failed.append({"label": full[r["id"]], "why": str(e)[:200]})
+                row += 1
+            self.progress["done"] = len(tried)
+        self.progress["phase"] = "Provjeravam datume i gledanost"
+        stopped = self.cancel_ev.is_set()
+        self.cancel_ev.clear()
+        after, now_m = self._read(tried), self._marks(tried)
+        items = {r["item"]: full[r["id"]] for r in tried}
+        with self.lock:
+            for r in ok:
+                (self.labels or {}).pop(r["id"], None)
+            self.vreport = {
+                "time": now_iso(), "duration": round(time.time() - t0, 1), "requested": len(recs), "ok": len(ok),
+                "undo": undo, "failed": failed, "left": len(recs) - len(tried), "stopped": stopped,
+                "date": [full[r["id"]] for r in tried if r["id"] in after and r["id"] in before
+                         and after[r["id"]]["date"] != before[r["id"]]["date"]],
+                "lost": sorted({items[i] for (u, i), m in marks.items() if i in items and now_m.get((u, i)) != m})}
+        log(f"Metafix: oznaka videa {'vraćena' if undo else 'ispravljena'} kod {len(ok)} od {len(recs)}, "
+            f"neuspjelo {len(failed)}")
+
+    # ------------------------------------------------------ mrtve veze ---
+    def _find_links(self):
+        res = {"enabled": JFC.enabled(), "error": None, "items": [], "ctl": None, "name": None, "db": None,
+               "db_size": None, "free": None}
+        if not res["enabled"]:
+            return res
+        done = False
+        try:
+            for line in JFC.run("linkcheck", timeout=300).splitlines():
+                k, _, v = line.partition(" ")
+                if k == "CTL":
+                    res["ctl"], _, res["name"] = v.partition(" ")
+                elif k == "DB":
+                    size, _, res["db"] = v.partition(" ")
+                    res["db_size"] = int(size)
+                elif k == "FREE" and v.isdigit():
+                    res["free"] = int(v)
+                elif k == "LINK":
+                    x = json.loads(v)
+                    ep = x["type"] == "Episode"
+                    s, e = x["s"] or 0, x["e"] or 0
+                    res["items"].append({
+                        "id": x["id"], "type": x["type"], "path": x["path"] or "", "sid": x["sid"], "s": s, "e": e,
+                        "group": (x["series"] or "?") if ep else "Filmovi",
+                        "gid": (x["sid"] or x["series"] or "?") if ep else "movies",
+                        "label": (f"S{s:02d}E{e:02d} · " if ep else "") + (x["name"] or "?")})
+                elif k == "LINKSOK":
+                    done = True
+            if not done:
+                raise SSHError("čitanje baze nije završilo")
+        except Exception as e:
+            res["items"] = []
+            res["error"] = ("Pomoćni program na Jellyfin računalu je stariji od verzije " + str(HELPER_VERSION) +
+                            " i ne zna tražiti mrtve veze. Na kartici Serveri klikni 'Postavi pristup'."
+                            if "nepoznata operacija" in str(e) else str(e))
+        res["items"].sort(key=self._key)
+        return res
+
+    def _fix_links(self, recs):
+        t0 = time.time()
+        self._stop()
+        rep = {"time": now_iso(), "duration": 0, "requested": len(recs), "fixed": 0, "backup": None, "fail": None,
+               "started": False, "answered": False, "checked": 0, "bad": []}
+        self.progress.update(phase="Gasim Jellyfin, radim kopiju baze i popravljam veze", done=0, total=0)
+        for line in JFC.run("linkfix", lines=[r["id"] for r in recs], timeout=1800).splitlines():
+            k, _, v = line.partition(" ")
+            if k == "RES":
+                rep["fixed"] = int(v)
+            elif k == "BACKUP":
+                rep["backup"] = v
+            elif k == "STARTED":
+                rep["started"] = True
+            elif k in ("FAIL", "WARN"):
+                rep["fail"] = "; ".join(x for x in (rep["fail"], v) if x)
+        if not rep["fixed"] and not rep["fail"]:
+            rep["fail"] = "te veze više nisu bile u bazi"
+        with self.lock:
+            self.lreport = rep
+            if rep["fixed"]:
+                self.links = dict(self.links, items=[])
+        log(f"Metafix: popravljeno {rep['fixed']} od {len(recs)} veza, kopija {rep['backup']}"
+            + (f", {rep['fail']}" if rep["fail"] else ""))
+        admin, end = None, time.time() + self.BOOT
+        self.progress.update(phase="Čekam da se Jellyfin javi")
+        while rep["started"] and not self.cancel_ev.is_set() and time.time() < end:
+            try:
+                admin = _admin_user()
+                rep["answered"] = True
+                break
+            except Exception:
+                time.sleep(self.STEP)
+        if rep["answered"] and rep["fixed"] and admin:
+            self.progress.update(phase="Provjeravam dobiva li ih player", done=0, total=len(recs))
+            for r in recs:
+                if self.cancel_ev.is_set():
+                    break
+                if not self._plays(r, admin["Id"]):
+                    rep["bad"].append(r["label"] if r["type"] != "Episode" else f"{r['group']} {r['label']}")
+                rep["checked"] += 1
+                self.progress["done"] = rep["checked"]
+        rep["duration"] = round(time.time() - t0, 1)
+
+    @staticmethod
+    def _plays(r, uid):
+        """Isti upit koji player pošalje kad klikneš Play: epizoda mora biti prva u odgovoru."""
+        try:
+            if r["type"] == "Episode" and r["sid"]:
+                res = JF.req("GET", f"/Shows/{r['sid']}/Episodes", {"startItemId": r["id"], "UserId": uid, "Limit": 1})
+            else:
+                res = JF.req("GET", "/Items", {"Ids": r["id"], "UserId": uid})
+            it = ((res or {}).get("Items") or [{}])[0]
+        except Exception:
+            return False
+        return (it.get("Id") or "").replace("-", "").lower() == r["id"]
 
     # ---------------------------------------------------- osvježavanje ---
     def _read(self, recs):
@@ -3542,7 +4140,7 @@ class MetaFix:
             it, ms = src[(r["item"], r["path"])]
             size, br, tk = ms.get("Size") or 0, ms.get("Bitrate") or 0, ms.get("RunTimeTicks") or 0
             out[r["id"]] = {
-                "size": size, "date": (it.get("DateCreated") or "")[:19],
+                "size": size, "bad": bad_label(ms.get("MediaStreams")), "date": (it.get("DateCreated") or "")[:19],
                 "streams": [(x.get("Type"), x.get("Codec"), x.get("Index")) for x in ms.get("MediaStreams") or []],
                 # brzina koju je Jellyfin pročitao iz datoteke odgovara veličini samo ako je pročitana ova datoteka
                 "fresh": bool(size and br and tk) and abs(br * tk / (size * 8e7) - 1) <= 0.03}
@@ -9275,6 +9873,8 @@ class Handler(BaseHTTPRequestHandler):
                                         "cancelled": PC.cancelled, "progress": PC.progress,
                                         "result": PC.result, "allow_delete": CFG["allow_delete"],
                                         "ssh": JFC.enabled()})
+            if u.path == "/api/metafix/watching":
+                return self._send(200, {"watching": MF.watching()})
             if u.path == "/api/metafix":
                 return self._send(200, MF.public())
             if u.path == "/api/diag/search":
@@ -9569,6 +10169,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, MF.start("check"))
             if u.path == "/api/metafix/fix":
                 return self._send(200, MF.start("fix", body.get("ids") or []))
+            if u.path == "/api/metafix/links":
+                if not CFG["allow_delete"]:
+                    return self._send(403, {"error": "Izmjene su isključene (ALLOW_DELETE=false)"})
+                return self._send(200, MF.start("links", force=bool(body.get("force"))))
+            if u.path in ("/api/metafix/labels", "/api/metafix/unlabel"):
+                if not CFG["allow_delete"]:
+                    return self._send(403, {"error": "Izmjene su isključene (ALLOW_DELETE=false)"})
+                return self._send(200, MF.start(u.path.rsplit("/", 1)[1], body.get("ids") or []))
             if u.path == "/api/metafix/cancel":
                 return self._send(200, MF.cancel())
             if u.path == "/api/paths/cancel":

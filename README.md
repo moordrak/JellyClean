@@ -19,11 +19,17 @@ Web servis za pregled i čišćenje prostora na Jellyfin poslužitelju. Nema van
   - čišćenje slika u cacheu, ostataka transkodiranja (starijih od 1 sata), ostatka cachea i logova starijih od X dana, uvijek s pregledom prije brisanja
   - **siročad u `metadata/library`**: mape filmova i epizoda koje više ne postoje. Uspoređuju se s Jellyfin API-jem, a svaka se još pojedinačno provjerava prije brisanja
   - baza (`*.db`) se nikad ne dira
-- **Metafix** (Održavanje): pronalazi filmove i epizode o kojima Jellyfin ima stare podatke i osvježava ih.
+- **Metafix** (Održavanje): pronalazi i popravlja greške zbog kojih se film ili epizoda ne pokrene: stare podatke u Jellyfinu, mrtve veze i krivu oznaku videa.
   - Kad se datoteka smanji ili zamijeni, a zadrži stari datum, Jellyfin to ne primijeti. Ostanu mu stara veličina i stari raspored zvuka i titlova, pa reprodukcija može puknuti ili ostati bez zvuka.
   - **Provjeri** uspoređuje veličinu u Jellyfinu s onom na disku i pokazuje popis po serijama.
   - **Osvježi odabrane** kaže Jellyfinu da datoteke ponovno pročita, uz prikaz napretka i mogućnost prekida. Datoteke se ne mijenjaju.
   - Na kraju provjerava je li Jellyfin datoteku stvarno ponovno pročitao, je li datum dodavanja ostao isti i je li gledanost sačuvana.
+  - **Mrtve veze** (uz SSH pristup): naslov je u bazi označen kao druga verzija stavke koje više nema, pa se klikom na Play ništa ne pokrene. Popravak upozori ako netko gleda, zaustavi Jellyfin, napravi potpunu kopiju `jellyfin.db`, obriše samo te oznake, ponovno pokrene Jellyfin i provjeri svaki naslov. Ispravne druge verzije se ne diraju.
+  - **Kriva oznaka videa**: slika je 10-bitni HEVC, a u MKV datoteci piše profil *Main* (8-bitni), pa je preglednik odbije iako aplikacije rade. Popravak napravi ispravljenu kopiju pokraj datoteke, pročita je natrag i tek tada zamijeni staru. Mijenja se samo oznaka, a slika i zvuk ostaju isti.
+    - Treba dozvola za pisanje, `ALLOW_DELETE=true` i slobodnog mjesta za jednu datoteku. Preskače ono što netko upravo gleda, online pohranu i sve što nije MKV.
+    - Datum datoteke pomiče se za jednu sekundu, jer preglednik inače koristi zapamćenu staru verziju.
+    - Stari bajtovi spremaju se u `DATA_DIR/metafix-povrat`, pa se svaka izmjena može vratiti gumbom *Vrati staro*.
+    - Datoteka zadrži dozvole. Ako JellyClean ne smije mijenjati vlasnika (npr. na NFS-u), novi vlasnik je korisnik pod kojim JellyClean radi.
 - **Provjera putanja**: uspoređuje putanje u Jellyfin bazi sa stvarnim datotekama.
   - Ako na zapisanoj putanji nema datoteke, traži je drugdje: isto ime, druga velika i mala slova, drugačiji Unicode zapis znakova (č/ć/ž), ista veličina, ista oznaka SxxEyy u mapi serije.
   - Prepoznaje i epizode koje Jellyfin ima bez datoteke, iako ona postoji (poruka *Unable to find a valid media source to play*).

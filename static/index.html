@@ -425,7 +425,7 @@ a.btn{text-decoration:none;display:inline-block}
     <button data-tab="jfconfig"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10h0a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg><span>Jellyfin config</span></button>
     <button data-tab="enctest" title="Test paralelnog enkodiranja"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg><span>Test enkodiranja</span></button>
     <div class="nav-h">Održavanje</div>
-    <button data-tab="metafix" title="Zastarjeli podaci o datotekama u Jellyfinu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4L20 15"/><path d="M20 20v-5h-5"/></svg><span>Metafix</span></button>
+    <button data-tab="metafix" title="Popravak grešaka zbog kojih se video ne pokrene"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4L4 9"/><path d="M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4L20 15"/><path d="M20 20v-5h-5"/></svg><span>Metafix</span></button>
     <button data-tab="backup" title="Sigurnosne kopije Jellyfina"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v5c0 5-3.4 8.6-8 10-4.6-1.4-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg><span>Backup i restore</span></button>
     <button data-tab="migrate" title="Migracija Jellyfina iz Dockera u Proxmox LXC"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="7" height="14" rx="1.5"/><rect x="14" y="5" width="7" height="14" rx="1.5"/><path d="M8 12h8M13.5 9.5L16 12l-2.5 2.5"/></svg><span>Migracija</span></button>
     <button data-tab="servers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><span>Serveri</span></button>
@@ -544,12 +544,14 @@ a.btn{text-decoration:none;display:inline-block}
 
 <!-- METAFIX -->
 <section class="tab" id="tab-metafix">
-  <div class="tab-head"><h2>Metafix</h2><p>Pronalazi filmove i epizode o kojima Jellyfin ima stare podatke i osvježava ih</p></div>
+  <div class="tab-head"><h2>Metafix</h2><p>Pronalazi i popravlja greške zbog kojih se film ili epizoda ne pokrene</p></div>
   <div class="card" style="margin-bottom:16px">
     <h3>Što radi Metafix?</h3>
-    <p style="margin:6px 0">Kad se film ili epizoda smanji ili zamijeni, a datoteka zadrži stari datum, Jellyfin to ne primijeti. Ostanu mu stari podaci o zvuku i titlovima, pa se video može prekinuti s greškom ili ostati bez zvuka.</p>
-    <p style="margin:6px 0"><b>Provjeri</b> uspoređuje veličinu svake datoteke u Jellyfinu s onom na disku i pokaže gdje se razlikuju.<br><b>Osvježi odabrane</b> kaže Jellyfinu da te datoteke ponovno pročita.</p>
-    <p class="sub" style="margin:6px 0 0">Same datoteke se ne mijenjaju. Na kraju se provjeri jesu li datum dodavanja i gledanost ostali isti.</p>
+    <p style="margin:6px 0">Traži tri vrste grešaka. Prve dvije su u onome što Jellyfin pamti, a treća je u samoj datoteci.</p>
+    <p style="margin:6px 0"><b>Zastarjeli podaci.</b> Datoteka je smanjena ili zamijenjena, a zadržala je stari datum, pa Jellyfin to ne primijeti. Video se može prekinuti s greškom ili ostati bez zvuka. <b>Osvježi odabrane</b> kaže Jellyfinu da te datoteke ponovno pročita, bez gašenja.</p>
+    <p style="margin:6px 0"><b>Mrtve veze.</b> Naslov je označen kao druga verzija nečega što je u međuvremenu obrisano. Klikneš Play i ništa se ne pokrene. <b>Popravi veze</b> nakratko ugasi Jellyfin, napravi kopiju baze i obriše te oznake.</p>
+    <p style="margin:6px 0"><b>Kriva oznaka videa.</b> Slika je 10-bitna, a u datoteci piše da je 8-bitna. To zna ostaviti program koji smanjuje video. Preglednik tada odbije sliku, iako isti video radi u aplikaciji. <b>Ispravi odabrane</b> mijenja samo tu oznaku, a slika i zvuk ostaju isti. Svaka se izmjena može vratiti.</p>
+    <p class="sub" style="margin:6px 0 0"><b>Provjeri</b> samo traži i ništa ne mijenja.</p>
   </div>
   <div id="mf-notes"></div>
   <div class="toolbar">
@@ -564,6 +566,8 @@ a.btn{text-decoration:none;display:inline-block}
     <b id="mf-selc">0</b><span class="muted">odabrano</span><div class="spacer"></div>
     <button class="btn primary" id="mf-fix">Osvježi odabrane</button>
   </div>
+  <div class="section" id="mf-labels" style="display:none"></div>
+  <div class="section" id="mf-links" style="display:none"></div>
 </section>
 
 <!-- SMEĆE -->
@@ -1673,9 +1677,9 @@ refreshCurrent = function(){ _origRefresh(); if($('#extdlg').open){ EXT_SEL.clea
 
 
 // ---------------- metafix ----------------
-let MF=null, MF_SEL=new Set(), MF_OPEN=new Set(), mfTimer=null;
+let MF=null, MF_SEL=new Set(), MF_OPEN=new Set(), MF_LAB=new Set(), mfTimer=null;
 async function loadMf(){ try{ MF=await api('/api/metafix'); }catch(e){ return toast(e.message,true); } renderMf(); clearTimeout(mfTimer); if(MF.running && current==='metafix') mfTimer=setTimeout(loadMf,1000); }
-$('#mf-run').onclick=async()=>{ try{ await api('/api/metafix/check',{}); MF_SEL.clear(); MF_OPEN.clear(); loadMf(); }catch(e){ toast(e.message,true); } };
+$('#mf-run').onclick=async()=>{ try{ await api('/api/metafix/check',{}); MF_SEL.clear(); MF_OPEN.clear(); MF_LAB.clear(); loadMf(); }catch(e){ toast(e.message,true); } };
 $('#mf-cancel').onclick=async()=>{ try{ await api('/api/metafix/cancel',{}); loadMf(); }catch(e){ toast(e.message,true); } };
 $('#mf-q').oninput=()=>renderMf();
 function mfPl(n,a,b,c){ const x=n%10,y=n%100; return n.toLocaleString('hr-HR')+' '+(x===1&&y!==11?a:x>1&&x<5&&(y<12||y>14)?b:c); }
@@ -1707,13 +1711,27 @@ function renderMf(){
       ${p.noaudio.length?`<div><b>Jellyfin ne vidi zvuk kod ${p.noaudio.length}:</b></div>${li(p.noaudio)}`:''}
       ${p.failed.length?`<div><b>Nije uspjelo ${p.failed.length}:</b></div>${li(p.failed.map(f=>f.label+' - '+f.why))}`:''}</div>`);
   }
+  const lr=MF.lreport;
+  if(!busy && MF.cancelled==='links') n.push('<div class="note warn">Prekinuto prije početka. Baza nije mijenjana.</div>');
+  if(!busy && lr) n.push(`<div class="note ${lr.fail||!lr.answered||lr.bad.length?'warn':''}"><b>Popravljeno ${lr.fixed.toLocaleString('hr-HR')} od ${lr.requested.toLocaleString('hr-HR')} veza</b>
+      ${lr.fail?`<div><b>${esc(lr.fail)}</b></div>`:''}
+      <div>${lr.answered?'Jellyfin opet radi.':lr.started?'Jellyfin je pokrenut, ali se još nije javio.':'<b>Jellyfin se nije pokrenuo, pokreni ga ručno.</b>'}</div>
+      ${lr.checked?`<div>Player ih sada dobije ${(lr.checked-lr.bad.length).toLocaleString('hr-HR')} od ${lr.checked.toLocaleString('hr-HR')} provjerenih.</div>`:''}${lr.bad.length?`<div><b>I dalje se ne pokreću:</b></div>${li(lr.bad)}`:''}
+      ${lr.backup?`<div class="sub path">Kopija baze: ${esc(lr.backup)}</div>`:''}</div>`);
+  const vr=MF.vreport;
+  if(!busy && vr) n.push(`<div class="note ${vr.failed.length||vr.left||vr.date.length||vr.lost.length?'warn':''}"><b>${vr.stopped?'Prekinuto. ':''}${vr.undo?'Vraćena stara':'Ispravljena'} oznaka kod ${vr.ok.toLocaleString('hr-HR')} od ${vr.requested.toLocaleString('hr-HR')}</b>${vr.left?` · ${vr.left.toLocaleString('hr-HR')} nije dirano`:''}
+      ${vr.date.length?`<div><b>Datum dodavanja se promijenio kod ${vr.date.length}:</b></div>${li(vr.date)}`:'<div>Datum dodavanja je ostao isti.</div>'}
+      ${vr.lost.length?`<div><b>Gledanost se promijenila kod ${vr.lost.length}:</b></div>${li(vr.lost)}`:'<div>Gledanost je ostala sačuvana.</div>'}
+      ${vr.failed.length?`<div><b>Nije uspjelo ${vr.failed.length}:</b></div>${li(vr.failed.map(f=>f.label+' - '+f.why))}`:''}</div>`);
   $('#mf-notes').innerHTML=n.join('');
+  renderMfLabels(busy); renderMfLinks(busy);
   $('#mf-run').disabled=busy||!MF.enabled; $('#mf-cancel').style.display=busy?'':'none'; $('#mf-cancel').disabled=(MF.progress||{}).phase==='Prekidam…';
   $('#mf-list').style.display=r?'':'none';
   if(!r){ $('#mf-cards').innerHTML=''; $('#mf-sum').textContent=''; MF_SEL.clear(); return updMf(); }
   const have=new Set(r.items.map(x=>x.id)); for(const i of [...MF_SEL]) if(!have.has(i)) MF_SEL.delete(i);
   const tile=(t,v,sub,cls)=>`<div class="card"><h3>${t}</h3><div class="big" style="${cls?`color:var(--${cls})`:''}">${v.toLocaleString('hr-HR')}</div><div class="sub">${sub}</div></div>`;
-  $('#mf-cards').innerHTML=[tile('Zastarjeli podaci',r.stale,'veličina se ne slaže s diskom',r.stale?'warn':'ok'), tile('U redu',r.total-r.stale-r.missing-r.unknown,'veličina je ista','ok'),
+  const lk=MF.links;
+  $('#mf-cards').innerHTML=[tile('Zastarjeli podaci',r.stale,'veličina se ne slaže s diskom',r.stale?'warn':'ok'), lk&&lk.enabled&&!lk.error?tile('Mrtve veze',lk.items.length,'druga verzija nečega čega više nema',lk.items.length?'warn':'ok'):'', MF.labels?tile('Kriva oznaka',MF.labels.length,'10-bitni video označen kao 8-bitni',MF.labels.length?'warn':'ok'):'', tile('Svježi podaci',r.total-r.stale-r.missing-r.unknown,'veličina je ista','ok'),
     r.missing?tile('Nisu provjereni',r.missing,'izvan mapa koje JellyClean vidi ili ih nema na disku',''):'', r.unknown?tile('Bez veličine',r.unknown,'Jellyfin nema zapisanu veličinu',''):''].join('');
   $('#mf-sum').textContent=`${mfPl(r.total,'datoteka','datoteke','datoteka')} · ${new Date(r.time).toLocaleString('hr-HR')} · ${r.duration.toLocaleString('hr-HR')} s`;
   const q=$('#mf-q').value.trim(), gs=mfGroups();
@@ -1735,6 +1753,58 @@ $('#mf-table').addEventListener('change',e=>{ const c=e.target;
   if(c.dataset.mfg) mfSet(mfGroups().find(g=>g.id===c.dataset.mfg).items,c.checked);
   if(c.dataset.mfi) mfSet([{id:c.dataset.mfi}],c.checked); });
 $('#mf-table').addEventListener('click',e=>{ const b=e.target.closest('[data-mfo]'); if(!b) return; const i=b.dataset.mfo; MF_OPEN.has(i)?MF_OPEN.delete(i):MF_OPEN.add(i); renderMf(); });
+function renderMfLabels(busy){
+  const b=$('#mf-labels'), all=MF.labels||[], undo=MF.undo||[]; b.style.display=MF.labels||undo.length?'':'none';
+  const q=$('#mf-q').value.trim().toLowerCase(), hit=x=>!q||((x.group||'')+' '+x.label+' '+x.path).toLowerCase().includes(q), g=new Map(), can=new Set(all.filter(x=>!x.why).map(x=>x.id));
+  for(const i of [...MF_LAB]) if(!can.has(i)) MF_LAB.delete(i);
+  for(const x of all.filter(hit)){ if(!g.has(x.gid)) g.set(x.gid,{name:x.group,film:x.gid==='movies',items:[]}); g.get(x.gid).items.push(x); }
+  const open=new Set([...b.querySelectorAll('details[open]')].map(d=>d.dataset.g)), vis=[...g.values()].flatMap(x=>x.items).filter(x=>!x.why);
+  const big=all.filter(x=>MF_LAB.has(x.id)).reduce((a,x)=>a+x.new,0);
+  b.innerHTML='<h2>Kriva oznaka videa</h2>'+(!MF.labels?'':!all.length?'<div class="card empty">Nema krivih oznaka 👍</div>'
+    :`<div class="toolbar"><label><input type="checkbox" id="mf-vall" ${vis.length&&vis.every(x=>MF_LAB.has(x.id))?'checked':''} ${busy||!vis.length?'disabled':''}> Odaberi sve</label><button class="btn primary" id="mf-vfix" ${busy||!MF_LAB.size?'disabled':''}>Ispravi odabrane (${MF_LAB.size.toLocaleString('hr-HR')})</button><span class="sub">${MF_LAB.size?`Prepisat će se ${fmt(big)}, jedna po jedna datoteka.`:'Pogođeni su samo preglednici, aplikacije uglavnom rade.'}</span></div>
+      <div class="card">${[...g].map(([i,x])=>{ const c=x.items.filter(y=>!y.why), k=c.filter(y=>MF_LAB.has(y.id)).length;
+        return `<details data-g="${esc(i)}" ${open.has(i)?'open':''} style="margin:5px 0"><summary style="cursor:pointer"><input type="checkbox" data-mfvg="${esc(i)}" ${k&&k===c.length?'checked':''} ${busy||!c.length?'disabled':''} aria-label="Odaberi ${esc(x.name)}"> <b>${esc(x.name)}</b> <span class="sub">${x.film?mfPl(x.items.length,'film','filma','filmova'):mfPl(x.items.length,'epizoda','epizode','epizoda')}${k&&k<c.length?` · odabrano ${k}`:''}</span></summary>${x.items.map(y=>`<label style="display:flex;gap:9px;align-items:flex-start;padding:4px 0 4px 18px"><input type="checkbox" data-mfv="${y.id}" ${MF_LAB.has(y.id)?'checked':''} ${busy||y.why?'disabled':''}><span>${esc(y.label)} <span class="sub">${fmt(y.new)}</span>${y.why?`<div class="sub">Ne može se ispraviti: ${esc(y.why)}</div>`:''}<div class="sub path">${esc(y.path)}</div></span></label>`).join('')}</details>`; }).join('')||'<div class="empty">Nema rezultata za ovu pretragu</div>'}</div>`)
+    +(undo.length?`<details data-g="*undo" ${open.has('*undo')?'open':''} class="card" style="margin-top:10px"><summary style="cursor:pointer">Ispravljeno ranije <span class="sub">${undo.length.toLocaleString('hr-HR')}</span></summary>${undo.filter(hit).map(x=>`<div style="display:flex;gap:10px;align-items:center;padding:4px 0"><button class="btn" data-mfu="${x.id}" ${busy?'disabled':''} style="padding:3px 10px">Vrati staro</button><span>${esc(x.label)}<div class="sub path">${esc(x.path)}</div></span></div>`).join('')}</details>`:'');
+  const set=(xs,on)=>{ xs.filter(x=>!x.why).forEach(x=>on?MF_LAB.add(x.id):MF_LAB.delete(x.id)); renderMf(); };
+  const va=$('#mf-vall'), vf=$('#mf-vfix'); if(va) va.onchange=()=>set(vis,va.checked);
+  b.querySelectorAll('[data-mfvg]').forEach(c=>{ c.onclick=e=>e.stopPropagation(); c.onchange=()=>set(g.get(c.dataset.mfvg).items,c.checked); });
+  b.querySelectorAll('[data-mfv]').forEach(c=>c.onchange=()=>set([{id:c.dataset.mfv}],c.checked));
+  b.querySelectorAll('[data-mfu]').forEach(c=>c.onclick=()=>mfLabelDlg('unlabel',[c.dataset.mfu],0));
+  if(vf) vf.onclick=()=>mfLabelDlg('labels',[...MF_LAB],big);
+}
+function mfLabelDlg(mode,ids,big){
+  const dlg=$('#dlg'), ok=$('#dlg-ok'), un=mode==='unlabel';
+  $('#dlg-title').textContent=un?'Vrati staru oznaku':'Ispravi oznaku videa';
+  $('#dlg-body').innerHTML=un?'<p>Datoteka će opet biti točno onakva kakva je bila prije ispravka, pa je preglednik vjerojatno neće moći pustiti.</p>'
+    :`<p>Ispravit će se <b>${mfPl(ids.length,'datoteka','datoteke','datoteka')}</b> (${fmt(big)}). Jellyfin ostaje upaljen.</p><div class="note">1. pokraj datoteke radi se ispravljena kopija<br>2. kopija se pročita natrag i provjeri<br>3. tek tada zamijeni staru datoteku<br>4. Jellyfin je ponovno pročita</div><p class="sub">Slika i zvuk se ne mijenjaju. Datum datoteke pomiče se za jednu sekundu, da preglednik primijeti promjenu. Ono što netko upravo gleda preskače se. Stara oznaka ostaje zapisana, pa se izmjena može vratiti.</p>`;
+  ok.textContent=un?'Vrati staro':'Ispravi'; ok.disabled=false;
+  dlg.showModal(); $('#dlg-cancel').onclick=()=>dlg.close();
+  ok.onclick=async()=>{ ok.disabled=true; try{ await api('/api/metafix/'+mode,{ids}); loadMf(); window.scrollTo({top:0,behavior:'smooth'}); }catch(e){ toast(e.message,true); } dlg.close(); };
+}
+function renderMfLinks(busy){
+  const k=MF.links, b=$('#mf-links'); b.style.display=k?'':'none'; if(!k) return;
+  const q=$('#mf-q').value.trim().toLowerCase(), g=new Map();
+  for(const x of k.items){ if(q && !(x.group+' '+x.label+' '+x.path).toLowerCase().includes(q)) continue; if(!g.has(x.gid)) g.set(x.gid,{name:x.group,film:x.gid==='movies',items:[]}); g.get(x.gid).items.push(x); }
+  const open=new Set([...b.querySelectorAll('details[open]')].map(d=>d.dataset.g));
+  b.innerHTML='<h2>Mrtve veze</h2>'+(!k.enabled?'<div class="note">Za ovo treba pristup Jellyfin računalu. Postavi ga na kartici Serveri.</div>'
+    :k.error?`<div class="note warn">${esc(k.error)}</div>`
+    :!k.items.length?'<div class="card empty">Nema mrtvih veza 👍</div>'
+    :`<div class="toolbar"><button class="btn primary" id="mf-lfix" ${busy?'disabled':''}>Popravi veze (${k.items.length.toLocaleString('hr-HR')})</button><span class="sub">Popravljaju se sve odjednom, jer se Jellyfin gasi samo jednom.</span></div>
+      <div class="card">${[...g].map(([i,x])=>`<details data-g="${esc(i)}" ${open.has(i)?'open':''} style="margin:5px 0"><summary style="cursor:pointer"><b>${esc(x.name)}</b> <span class="sub">${x.film?mfPl(x.items.length,'film','filma','filmova'):mfPl(x.items.length,'epizoda','epizode','epizoda')}</span></summary>${x.items.map(y=>`<div style="padding:4px 0 4px 18px">${esc(y.label)}<div class="sub path">${esc(y.path)}</div></div>`).join('')}</details>`).join('')||'<div class="empty">Nema rezultata za ovu pretragu</div>'}</div>`);
+  const f=$('#mf-lfix'); if(f) f.onclick=mfLinksDlg;
+}
+async function mfLinksDlg(){
+  const k=MF.links; let w; try{ w=(await api('/api/metafix/watching')).watching; }catch(e){ return toast(e.message,true); }
+  const can=k.ctl&&k.ctl!=='none', dlg=$('#dlg'), ok=$('#dlg-ok');
+  $('#dlg-title').textContent='Popravi mrtve veze';
+  $('#dlg-body').innerHTML=`<p>Popravit će se <b>${k.items.length.toLocaleString('hr-HR')}</b> naslova. Jellyfin za to mora nakratko biti ugašen.</p>
+    ${w.length?`<div class="note warn"><b>Netko upravo gleda, prekinut će mu se video:</b><br>${w.map(esc).join('<br>')}</div>`:'<div class="note">Trenutno nitko ne gleda.</div>'}
+    ${can?`<div class="note">1. gasi se ${k.ctl.startsWith('docker')?'Docker kontejner':'servis'} <b>${esc(k.name||'')}</b><br>2. radi se kopija baze (${fmt(k.db_size)}, slobodno ${fmt(k.free)})<br>3. brišu se <b>samo</b> mrtve oznake, a gledanost i ostali podaci ostaju<br>4. Jellyfin se ponovno pokreće i provjerava se svaki naslov</div>`:'<div class="note warn">Nije pronađen način da se Jellyfin ugasi (Docker kontejner ili servis), pa popravak nije moguć.</div>'}
+    <p class="sub">Baza: <code>${esc(k.db||'')}</code>. Kopija ostaje pokraj nje dok je sam ne obrišeš.</p>`;
+  ok.textContent=w.length?'Prekini gledanje i popravi':'Ugasi Jellyfin i popravi'; ok.disabled=!can;
+  dlg.showModal(); $('#dlg-cancel').onclick=()=>dlg.close();
+  ok.onclick=async()=>{ ok.disabled=true; try{ await api('/api/metafix/links',{force:w.length>0}); dlg.close(); loadMf(); window.scrollTo({top:0,behavior:'smooth'}); }catch(e){ toast(e.message,true); dlg.close(); } };
+}
 $('#mf-fix').onclick=async()=>{ try{ await api('/api/metafix/fix',{ids:[...MF_SEL]}); loadMf(); window.scrollTo({top:0,behavior:'smooth'}); }catch(e){ toast(e.message,true); } };
 
 
